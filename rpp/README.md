@@ -1,227 +1,119 @@
 <a id="english"></a>
 
-# RPP Acceleration Modules
+# RPP Acceleration Layer
 
-Language switch: click [English](#english) or [中文](#chinese) to jump to the corresponding section.
+Language: **English** | [中文](#chinese)
 
-This directory contains the hardware-facing acceleration layer used by the YOLOv5 applications. It wraps OpenRT on RPP inference, RPP preprocessing kernels, and RPP postprocessing kernels behind reusable C++ interfaces.
+This directory contains the hardware-facing implementation for YOLOv5 preprocessing, OpenRT inference, and postprocessing. Applications normally integrate through `src/yolov5/YoloV5Pipeline`.
 
-The code in this directory is intentionally kept separate from application entry code and YOLOv5 business logic. Applications should usually call `src/yolov5/YoloV5Pipeline` instead of invoking these low-level modules directly.
+## Modules
 
-Related documentation: [API documentation](../docs/api/README.md): public API index.
+- `preprocess/`: RPP letterbox resize, color/format conversion, and normalization for RGB/BGR and I420 input.
+- `inference/`: OpenRT ONNX loading, engine cache management, device bindings, and inference execution.
+- `postprocess/`: RPP classic-output extraction, YOLOv5u DFL decoding, confidence reduction, NMS, and compact-result generation.
 
-## Directory Layout
-
-- `inference/`
-  Generic OpenRT on RPP inference engine wrapper. It parses the ONNX model, builds the execution engine, owns binding buffers, and measures the inference execution interval.
-- `preprocess/`
-  YOLOv5 input preprocessing on RPP. It provides host-side wrapper code plus RPP kernels for RGB/BGR image input and I420 YUV frame input.
-- `postprocess/`
-  YOLOv5 output postprocessing on RPP. It runs detection decoding, filtering, and NMS on the accelerator, then transfers the NMS indices and BF16 box tensor needed for host-side restoration.
-
-## Call Flow
-
-The normal single-image pipeline calls the RPP modules in this order:
+## Per-frame Transfer Contract
 
 ```text
-+-----------------------+
-| Host input image     |
-| RGB/BGR or I420 YUV  |
-+-----------------------+
-           |
-           v
-+-----------------------+
-| RppYoloPreprocessor  |
-| H2D + resize/format  |
-+-----------------------+
-           |
-           v
-+-----------------------+
-| RppInferEngine       |
-| OpenRT ONNX infer    |
-+-----------------------+
-           |
-           v
-+-----------------------+
-| RppYoloPostprocessor |
-| decode + NMS on RPP  |
-+-----------------------+
-           |
-           v
-+-----------------------+
-| Host detections      |
-| D2H NMS/box data     |
-+-----------------------+
+Host RGB/BGR or I420 input
+        |
+        | exactly one H2D
+        v
+RPP preprocess -> OpenRT inference -> RPP decode/filter/NMS/compact
+                                                        |
+                                                        | exactly one D2H
+                                                        v
+                                               Compact detections
 ```
 
-## Data Movement
+The preprocessing output remains on the device and becomes the inference input directly. Inference outputs also remain on the device and are consumed directly by `RppExactYoloPostprocessor`. The host never receives a full input tensor or full detection tensor between stages, and it does not run model preprocessing, DFL decoding, confidence reduction, or NMS.
 
-The RPP layer keeps intermediate tensors on the device whenever possible:
+The final D2H operation returns a fixed 7,232-byte packet containing final source-image coordinates, confidence, and class ID. The host only unpacks these records for drawing and file output.
 
-- Input H2D happens before preprocessing. The RGB/BGR application copies decoded image bytes; the YUV application copies I420 frame bytes.
-- Preprocessing output stays on the device and is consumed directly by `RppInferEngine`.
-- Inference output stays on the device and is consumed directly by `RppYoloPostprocessor`.
-- Output D2H copies NMS indices and the BF16 box tensor required by the CPU to restore and draw selected boxes.
+Large static resolutions may require internal RPP DDR↔SRAM staging or per-scale bindings to stay within the 24 MiB SRAM limit. This traffic remains entirely on the accelerator and does not add Host↔Device transfers.
 
-The CPU does not run YOLOv5 decode or NMS in the normal application path. It parses the returned NMS indices and selected box data for visualization.
+## Supported Output Contracts
 
-## Postprocess Contract
+The qualified release profiles cover classic YOLOv5 `[N,85]` output and YOLOv5u `[84,N]` output. High-resolution YOLOv5u inference exposes DFL and class planes per detection scale; RPP decodes these bindings directly without assembling a full host-side tensor.
 
-Postprocessing accepts the normalized row-major contracts below:
+The exact supported model and resolution combinations are listed in the root [README](../README.md#validated-models).
+
+## Timing
+
+Applications report these independent intervals:
 
 ```text
-[x, y, w, h, objectness, class_scores...]
-[x, y, w, h, class_scores...]
+Input H2D | RPP preprocess | OpenRT model | RPP postprocess | Output D2H
 ```
 
-The engine transposes supported channel-major output before this boundary. Qualified 8,400-row output uses optimized RPP NMS; other output sizes use the deterministic fallback described in the root README.
+`End-to-end FPS` covers the complete measured frame. `OpenRT model FPS` covers model execution only. `Accelerator compute FPS` covers RPP preprocessing, OpenRT inference, and RPP postprocessing. Optional detailed device tracing is available with `-DYOLO_ENABLE_RPP_PERF=ON`.
 
-## Timing Ownership
+## Integration Guidance
 
-Applications print stage-level timing:
+1. Use `YoloV5Pipeline` as the normal application entry point.
+2. Select `runRgb()` or `runI420()` for the source format.
+3. Keep warmup and loop policy in the application executable.
+4. Use the lower-level RPP classes directly only for focused module integration or measurement.
 
-```text
-Input H2D -> Preprocess -> Inference -> Postprocess -> Output D2H
-```
-
-The report highlights `End-to-end FPS` for the complete measured pipeline, `OpenRT model FPS` for model execution only, and `Accelerator compute FPS` for preprocessing, model execution, and device NMS where applicable. `Input H2D`, `Output D2H`, and host result processing remain separate fields.
-
-The RPP modules expose these timings through their result structures. More detailed device-side events are captured by `rpp_perf` when the project is built with `YOLO_ENABLE_RPP_PERF=ON`.
-
-## Reuse Guidance
-
-For a new YOLOv5-style application:
-
-1. Use `src/yolov5/YoloV5Pipeline` as the main integration point.
-2. Select the input path that matches the source format, such as `runRgb()` or `runI420()`.
-3. Keep warmup and measured loop policy in the application executable, not in the RPP module.
-4. Use the RPP classes directly only for focused inference, preprocessing, or postprocessing experiments.
-
-For a non-YOLO model:
-
-1. Reuse `inference/RppInferEngine` if the model can be loaded through the same OpenRT on RPP ONNX flow.
-2. Add model-specific preprocessing and postprocessing modules beside the current YOLOv5 modules or under a new model-specific directory.
-3. Keep model labels, visualization, and application-specific reporting outside this `rpp/` directory.
-
-## Module Responsibilities
-
-`inference/RppInferEngine` should remain model-agnostic. It owns inference initialization, engine construction, input/output buffers, and OpenRT on RPP inference execution.
-
-`preprocess/RppYoloPreprocessor` should own only YOLOv5 input tensor preparation. It should not know about labels, output boxes, visualization, or application command-line options.
-
-`postprocess/RppYoloPostprocessor` should own only YOLOv5 output tensor decoding and NMS. It should return compact detection records for host-side output handling or drawing.
+`RppInferEngine` owns model execution and device bindings. `RppYoloPreprocessor` owns input tensor preparation. `RppExactYoloPostprocessor` owns detection decoding, filtering, NMS, and compact result generation. Labels, visualization, CLI parsing, and files remain in the application layer.
 
 ---
 
 <a id="chinese"></a>
 
-# RPP 加速模块
+# RPP 加速层
 
-语言切换：点击 [English](#english) 或 [中文](#chinese) 跳转到对应语言章节。
+语言：[English](#english) | **中文**
 
-本目录包含 YOLOv5 应用使用的硬件侧加速层。它通过可复用的 C++ 接口封装了 OpenRT on RPP 推理、RPP 前处理 kernel 和 RPP 后处理 kernel。
+本目录包含 YOLOv5 前处理、OpenRT 推理和后处理的硬件侧实现。应用通常通过 `src/yolov5/YoloV5Pipeline` 集成。
 
-这里的代码有意与应用入口和 YOLOv5 业务逻辑分离。正常情况下，应用应优先调用 `src/yolov5/YoloV5Pipeline`，而不是直接调用这些底层 RPP 模块。
+## 模块
 
-相关文档：[API 文档](../docs/api/README.md)：公开 API 索引。
+- `preprocess/`：面向 RGB/BGR 和 I420 输入的 RPP letterbox resize、颜色/格式转换和归一化。
+- `inference/`：OpenRT ONNX 加载、engine cache 管理、device binding 和推理执行。
+- `postprocess/`：RPP 经典输出提取、YOLOv5u DFL 解码、置信度规约、NMS 和紧凑结果生成。
 
-## 目录结构
-
-- `inference/`
-  通用 OpenRT on RPP 推理 engine 封装。它负责解析 ONNX 模型、构建执行 engine、管理 binding buffer，并测量推理执行区间。
-- `preprocess/`
-  YOLOv5 输入前处理的 RPP 实现。该目录包含 host 侧封装代码，以及面向 RGB/BGR 图片输入和 I420 YUV 帧输入的 RPP kernel。
-- `postprocess/`
-  YOLOv5 输出后处理的 RPP 实现。它在加速器上执行检测结果解码、过滤和 NMS，然后回传 host 恢复检测框所需的 NMS 索引与 BF16 box tensor。
-
-## 调用流程
-
-常规单图 pipeline 按如下顺序调用 RPP 模块：
+## 单帧传输约束
 
 ```text
-+-----------------------+
-| Host 输入图片         |
-| RGB/BGR 或 I420 YUV   |
-+-----------------------+
-           |
-           v
-+-----------------------+
-| RppYoloPreprocessor  |
-| H2D + resize/format  |
-+-----------------------+
-           |
-           v
-+-----------------------+
-| RppInferEngine       |
-| OpenRT ONNX 推理     |
-+-----------------------+
-           |
-           v
-+-----------------------+
-| RppYoloPostprocessor |
-| RPP 上 decode + NMS  |
-+-----------------------+
-           |
-           v
-+-----------------------+
-| Host 检测结果        |
-| D2H NMS/box 数据     |
-+-----------------------+
+Host RGB/BGR 或 I420 输入
+        |
+        | 仅一次 H2D
+        v
+RPP 前处理 -> OpenRT 推理 -> RPP 解码/过滤/NMS/压缩
+                                                |
+                                                | 仅一次 D2H
+                                                v
+                                            紧凑检测结果
 ```
 
-## 数据搬运
+前处理输出始终保留在 device 侧并直接作为推理输入。推理输出同样保留在 device 侧，由 `RppExactYoloPostprocessor` 直接消费。各阶段之间不会向 host 回传完整输入 tensor 或完整检测 tensor；host 不执行模型前处理、DFL 解码、置信度规约或 NMS。
 
-RPP 层会尽可能让中间 tensor 保留在 device 侧：
+最终 D2H 仅回传固定 7,232 字节的紧凑结果包，其中已包含最终原图坐标、置信度和类别 ID。Host 随后只解包记录，用于绘制和文件输出。
 
-- 输入 H2D 发生在前处理之前。RGB/BGR 应用复制解码后的图片字节；YUV 应用复制 I420 帧字节。
-- 前处理输出保留在 device 侧，并直接作为 `RppInferEngine` 的输入。
-- 推理输出保留在 device 侧，并直接作为 `RppYoloPostprocessor` 的输入。
-- 通过资格验证的优化路径仅回传紧凑检测结果；精确回退路径会回传 BF16 行数据，并在 host 上执行确定性 NMS。
+大尺寸静态输入可能需要 RPP 内部 DDR↔SRAM 分段搬运或按尺度 binding，以满足 24 MiB SRAM 限制。这些流量全部发生在加速器内部，不会增加 Host↔Device 传输次数。
 
-控制台报告会分别显示设备 NMS、D2H 和 host 解析开销，便于识别当前模型使用的执行边界。
+## 支持的输出约束
 
-## 后处理约束
+已验证发布规格覆盖经典 YOLOv5 `[N,85]` 输出和 YOLOv5u `[84,N]` 输出。高分辨率 YOLOv5u 推理按检测尺度暴露 DFL 与类别平面，RPP 直接解码这些 binding，不在 host 侧组装完整 tensor。
 
-后处理接受以下两种已归一化的行优先合同：
+具体支持的模型与分辨率组合请参见根目录 [README](../README.md#已验证模型)。
+
+## 性能计时
+
+应用分别报告以下区间：
 
 ```text
-[x, y, w, h, objectness, class_scores...]
-[x, y, w, h, class_scores...]
+输入 H2D | RPP 前处理 | OpenRT 模型 | RPP 后处理 | 输出 D2H
 ```
 
-engine 会在该边界前转置受支持的通道优先输出。通过资格验证的 8,400 行输出使用优化 RPP NMS；其他输出尺寸使用根 README 中说明的确定性回退。
+`端到端 FPS` 覆盖完整测量帧；`OpenRT 模型 FPS` 仅覆盖模型执行；`加速计算 FPS` 覆盖 RPP 前处理、OpenRT 推理和 RPP 后处理。使用 `-DYOLO_ENABLE_RPP_PERF=ON` 可启用更细粒度的 device trace。
 
-## 计时归属
+## 集成建议
 
-应用打印阶段级耗时：
+1. 正常应用使用 `YoloV5Pipeline` 作为入口。
+2. 根据输入格式选择 `runRgb()` 或 `runI420()`。
+3. Warmup 和循环测量策略保留在应用可执行程序中。
+4. 仅在模块集成或专项测量时直接使用底层 RPP 类。
 
-```text
-Input H2D -> Preprocess -> Inference -> Postprocess -> Output D2H
-```
-
-报告重点展示三项吞吐率指标：`End-to-end FPS` 对应完整测量 pipeline，`OpenRT model FPS` 仅对应模型执行，`Accelerator compute FPS` 对应前处理、模型执行以及适用时的设备 NMS。`Input H2D`、`Output D2H` 和 host 结果处理仍单独打印。
-
-RPP 模块通过各自的结果结构暴露这些耗时。更细粒度的 device 侧事件由 `rpp_perf` 捕获：项目需要使用 `YOLO_ENABLE_RPP_PERF=ON` 构建。
-
-## 复用建议
-
-对于新的 YOLOv5 风格应用：
-
-1. 使用 `src/yolov5/YoloV5Pipeline` 作为主要集成入口。
-2. 根据输入格式选择对应接口，例如 `runRgb()` 或 `runI420()`。
-3. 将 warmup 和测量 loop 策略放在应用可执行文件中，不放在 RPP 模块内部。
-4. 只有在做推理、前处理或后处理专项实验时，才直接调用 RPP 类。
-
-对于非 YOLO 模型：
-
-1. 如果模型可以通过相同的 OpenRT on RPP ONNX 流程加载，可复用 `inference/RppInferEngine`。
-2. 在当前 YOLOv5 模块旁边，或新的模型专属目录下，新增模型对应的前处理和后处理模块。
-3. 模型标签、可视化和应用特定的输出格式应放在 `rpp/` 目录之外。
-
-## 模块职责
-
-`inference/RppInferEngine` 应保持模型无关。它负责推理初始化、engine 构建、输入输出 buffer 和 OpenRT on RPP 推理执行。
-
-`preprocess/RppYoloPreprocessor` 只负责 YOLOv5 输入 tensor 准备。它不应关心标签、输出框、可视化或应用命令行参数。
-
-`postprocess/RppYoloPostprocessor` 只负责 YOLOv5 输出 tensor 解码和 NMS。它应返回 compact 检测记录，供 host 侧输出处理或画框。
+`RppInferEngine` 管理模型执行和 device binding；`RppYoloPreprocessor` 管理输入 tensor 准备；`RppExactYoloPostprocessor` 管理检测解码、过滤、NMS 和紧凑结果生成。标签、可视化、命令行解析和文件处理属于应用层。

@@ -126,13 +126,13 @@ PIPELINE BREAKDOWN (average per frame)
 Input H2D transfer       : <ms> ms (<KiB> KiB)
 Preprocess               : <ms> ms
 OpenRT model             : <ms> ms
-Postprocess total        : <ms> ms
+RPP postprocess          : <ms> ms
 Output D2H transfer      : <ms> ms (<KiB> KiB)
-Host result processing   : <ms> ms
+Host result unpacking    : <ms> ms
 Visualization            : <output path>
 ```
 
-`End-to-end FPS` is calculated from the complete measured pipeline. `OpenRT model FPS` contains model execution only. `Accelerator compute FPS` covers preprocessing, model execution, and device NMS where applicable. All three are emphasized at the top of the report; transfer and host result processing remain separate fields.
+`End-to-end FPS` is calculated from the complete measured pipeline. `OpenRT model FPS` contains model execution only. `Accelerator compute FPS` covers RPP preprocessing, OpenRT model execution, and RPP postprocessing. The report also confirms the fixed `1 H2D + 1 D2H / frame` contract.
 
 The rendered image is saved to `build/output/output_yuv.jpg` by default.
 
@@ -277,13 +277,13 @@ PIPELINE BREAKDOWN (average per frame)
 Input H2D transfer       : <ms> ms (<KiB> KiB)
 Preprocess               : <ms> ms
 OpenRT model             : <ms> ms
-Postprocess total        : <ms> ms
+RPP postprocess          : <ms> ms
 Output D2H transfer      : <ms> ms (<KiB> KiB)
-Host result processing   : <ms> ms
+Host result unpacking    : <ms> ms
 Visualization            : <输出路径>
 ```
 
-`End-to-end FPS` 根据完整测量 pipeline 计算；`OpenRT model FPS` 仅包含模型执行；`Accelerator compute FPS` 包含前处理、模型执行以及适用时的设备 NMS。三项指标会在报告顶部重点展示，传输和 host 结果处理保持独立打印。
+`End-to-end FPS` 根据完整测量 pipeline 计算；`OpenRT model FPS` 仅包含模型执行；`Accelerator compute FPS` 包含 RPP 前处理、OpenRT 模型执行和 RPP 后处理。报告还会明确打印固定的 `1 H2D + 1 D2H / frame` 约束。
 
 默认输出图片保存到 `build/output/output_yuv.jpg`。
 

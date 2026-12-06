@@ -43,10 +43,6 @@ find_package(OpenCV REQUIRED COMPONENTS
 )
 find_package(Threads REQUIRED)
 
-set(RPP_ROOT ${RppRT_DIR})
-add_subdirectory(${ROOT_DIRECTORY}/third_party/rpp_nms_opt
-                 ${CMAKE_BINARY_DIR}/rpp_nms_opt)
-
 link_directories(${RppRT_LIBS})
 set(rpprt_libs RppRT nvonnxparser caffeparser urpp)
 
@@ -108,13 +104,12 @@ set_target_properties(rpp_yolo_preprocess PROPERTIES
 )
 
 add_library(rpp_yolo_postprocess SHARED
-    ${ROOT_DIRECTORY}/rpp/postprocess/rpp_yolo_postprocessor.cpp
     ${ROOT_DIRECTORY}/rpp/postprocess/rpp_exact_yolo_postprocessor.cpp
+    ${ROOT_DIRECTORY}/rpp/postprocess/rpp_postprocess_kernels.cu
 )
 target_include_directories(rpp_yolo_postprocess PUBLIC
     ${RPP_POSTPROCESS_INCLUDE_DIR}
     ${YOLOV5_INCLUDE_DIR}
-    ${ROOT_DIRECTORY}/third_party/rpp_nms_opt/include
     ${RppRT_INCLUDE_DIRS}
     ${OpenCV_INCLUDE_DIRS}
 )
@@ -122,16 +117,10 @@ target_include_directories(rpp_yolo_postprocess PRIVATE
     ${YOLO_PERF_INCLUDE_DIR}
     ${YOLO_UTILS_INCLUDE_DIR}
 )
-target_link_libraries(rpp_yolo_postprocess PUBLIC perf_trace yolov5_utils yolov5_rpp_nms_opt ${rpprt_libs} dl)
+target_link_libraries(rpp_yolo_postprocess PUBLIC perf_trace yolov5_utils ${rpprt_libs} dl)
 set_target_properties(rpp_yolo_postprocess PROPERTIES
     BUILD_RPATH "$ORIGIN;${RppRT_LIBS}"
 )
-add_custom_command(TARGET rpp_yolo_postprocess POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${YOLOV5_RPP_NMS_OPT_KERNEL_OBJECT}"
-            "$<TARGET_FILE_DIR:rpp_yolo_postprocess>/rpp_nms_opt_kernel.o"
-)
-
 add_library(rpp_inference SHARED
     ${ROOT_DIRECTORY}/rpp/inference/rpp_infer_engine.cpp
 )

@@ -88,8 +88,6 @@ Linked paths in this section can be clicked to jump to their detailed README.
   Local model drop-in directory. The directory is kept in Git, but model files are ignored.
 - `third_party/argparse/`
   `argparse` header-only dependency used by the application executables.
-- `third_party/rpp_nms_opt/`
-  Application-local optimized NMS source compiled with the installed SDK. No prebuilt NMS shared library is required.
 
 This repository does not include or track ONNX model files in Git. Building is independent of model availability and never downloads or verifies an ONNX file. At runtime, pass a model with `-m/--model`. When that option is omitted, the scripts use `weights/yolov5s.onnx` only if the user has placed it there; otherwise they print a clear model-path error and exit. Class names for overlays are the embedded MS COCO 80-class list in `src/yolov5/labels.cpp` (`coco80_class_labels()`), matching standard YOLOv5 COCO pretrained ordering.
 
@@ -271,6 +269,14 @@ Select the applicable workload guide:
 +------------------------+
 ```
 
+Each measured frame follows one fixed transfer path:
+
+```text
+Host input -- one H2D --> RPP preprocess -> OpenRT inference -> RPP postprocess/NMS -- one compact D2H --> Host detections
+```
+
+Preprocessing, inference, DFL decoding when required, confidence reduction, NMS, source-coordinate restoration, and result compaction all execute on RPP. No intermediate tensor is returned to the CPU. Internal DDR↔SRAM staging used to satisfy the 24 MiB SRAM budget remains device-local and does not add H2D or D2H operations. The only D2H payload is a fixed 7,232-byte compact detection packet.
+
 ## Integration Reference
 
 The following components provide the primary C++ integration interfaces:
@@ -279,8 +285,8 @@ The following components provide the primary C++ integration interfaces:
   OpenRT on RPP inference component for model loading, engine initialization, buffer allocation, and execution.
 - [`rpp/preprocess/rpp_yolo_preprocessor.*`](rpp/preprocess/README.md)
   RPP preprocessing for RGB, BGR, and I420 inputs.
-- [`rpp/postprocess/rpp_yolo_postprocessor.*`](rpp/postprocess/README.md)
-  RPP postprocessing for YOLO output decoding and NMS.
+- [`rpp/postprocess/rpp_exact_yolo_postprocessor.*`](rpp/postprocess/README.md)
+  RPP postprocessing for output decoding, confidence reduction, NMS, and compact-result generation.
 - [`src/yolov5/yolo_pipeline.*`](src/yolov5/README.md)
   YOLOv5 pipeline composition. Runs RPP preprocessing, inference, and RPP postprocessing once per call without hidden warmup.
 - `src/perf/perf_trace_session.*`
@@ -295,7 +301,7 @@ The following components provide the primary C++ integration interfaces:
 - Command-line argument flow for model and image selection
 - Input preprocessing logic for YOLOv5-style models
 - Inference engine initialization and creation flow
-- Host/device buffer usage through shared helpers in the RPP execution path
+- A fixed per-frame transfer contract: one input H2D and one compact-result D2H
 - Detection decoding, NMS, and image rendering logic
 - Automatic handling of classic `[N,85]` and YOLOv5u `[84,N]` detection heads, including adaptive high-resolution scale partitioning
 
@@ -323,137 +329,69 @@ The following components provide the primary C++ integration interfaces:
 
 ### SDK 1.6.12.1 validation on branch 1.6.12
 
-The SDK 1.6.12.1 runtime accepts both classic row-major detection output and channel-major YOLOv5u output. At 1280×1024 and 1920×1088, the application automatically partitions preprocessing by channel when needed and exports the three detection scales before the model's large final concatenation. YOLOv5u DFL regression and class logits use separate BF16 bindings and exact host decoding. This keeps each accelerator workspace within the available SRAM while preserving the three-stage preprocess, OpenRT inference, and postprocess architecture.
+The SDK 1.6.12.1 runtime accepts both classic row-major detection output and channel-major YOLOv5u output. At 1280×1024 and 1920×1088, the application automatically partitions preprocessing by channel when needed and exposes detection-scale bindings before the model's large final concatenation. YOLOv5u DFL regression and class data use separate BF16 bindings that are decoded directly on RPP. This keeps each accelerator workspace within the available SRAM while preserving the explicit preprocess, OpenRT inference, and postprocess architecture.
 
 The 1.6.12 implementation closes the following three release requirements:
 
 | Capability | Implementation | Customer impact |
 |---|---|---|
 | Complete classic model family | Supports YOLOv5 n/s/m/l/x at 640×640, 1280×1024, and 1920×1088. | One application covers all published classic profiles. |
-| Correct high-resolution YOLOv5u decoding | Keeps DFL regression and class logits as separate outputs, then performs FP32 DFL decode and exact NMS on the host. | YOLOv5su/mu/lu/xu at 1280×1024 no longer produce malformed DFL boxes. The ONNX file is unchanged. |
-| Automatic 24 MiB SRAM adaptation | Partitions preprocessing by channel, classic outputs by detection scale, and YOLOv5u outputs by scale and DFL/class plane; bindings are combined in DDR. | All published 1920×1088 profiles run without manual model editing or a Graph runtime path. |
+| Correct high-resolution YOLOv5u decoding | Keeps DFL regression and class data as separate bindings, then performs DFL decode, confidence reduction, and NMS on RPP. | YOLOv5su/mu/lu/xu at 1280×1024 no longer produce malformed DFL boxes. The ONNX file is unchanged. |
+| Automatic 24 MiB SRAM adaptation | Partitions preprocessing by channel, classic outputs by detection scale, and YOLOv5u outputs by scale and DFL/class plane. RPP consumes the split bindings directly. | All published 1920×1088 profiles run without manual model editing or a Graph runtime path. |
+| Single Host/Device boundary | Performs exactly one input H2D and one compact-result D2H per frame; all model processing remains on RPP. | Eliminates intermediate CPU processing and repeated Host↔Device tensor transfers. |
 
 The application remains an explicit preprocessing → OpenRT inference → postprocessing pipeline. It does not rewrite the ONNX model and does not enable a full Graph execution mode.
 
 | Model | Input | ONNX output | RGB validation | Postprocess path | Status |
 |---|---|---|---|---|---|
-| YOLOv5n/s/m/l/x | 640×640 | `[1,25200,85]` | 20 measured frames, non-empty detections, rendered output | Exact BF16 fallback | PASS |
-| YOLOv5nu/su/mu/lu/xu | 640×640 | `[1,84,8400]` | 20 measured frames, non-empty detections, rendered output | RPP optimized NMS | PASS |
-| YOLOv5n/s/m/l/x | 1280×1024 | `[1,80640,85]` | 20 measured frames and FP32 reference spot-check | Adaptive three-scale output | PASS |
-| YOLOv5nu/su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | 20 measured frames and FP32 reference spot-check | Split DFL/class output and exact decode | PASS |
-| YOLOv5n/s/m/l/x | 1920×1088 | `[1,128520,85]` | 20 measured frames and FP32 reference spot-check | Channel-partitioned preprocess and three-scale output | PASS |
-| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | 20 measured frames and FP32 reference spot-check | Channel-partitioned preprocess, split DFL/class output | PASS |
+| YOLOv5n/s/m/l/x | 640×640 | `[1,25200,85]` | 20 measured frames, non-empty detections, rendered output | RPP confidence reduction and NMS | PASS |
+| YOLOv5nu/su/mu/lu/xu | 640×640 | `[1,84,8400]` | 20 measured frames, non-empty detections, rendered output | RPP DFL decode and NMS | PASS |
+| YOLOv5n/s/m/l/x | 1280×1024 | `[1,80640,85]` | 20 measured frames and result spot-check | RPP adaptive three-scale output and NMS | PASS |
+| YOLOv5nu/su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | 20 measured frames and result spot-check | RPP split-binding DFL decode and NMS | PASS |
+| YOLOv5n/s/m/l/x | 1920×1088 | `[1,128520,85]` | 20 measured frames and result spot-check | RPP channel-partitioned preprocess, scale output, and NMS | PASS |
+| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | 20 measured frames and result spot-check | RPP channel-partitioned preprocess, DFL decode, and NMS | PASS |
 
-All 30 supplied model profiles completed end-to-end RGB inference. Against the FP32 ONNX Runtime reference at a `0.2` confidence threshold, the 1280×1024 and 1920×1088 BF16 selected-detection counts differed by no more than three in the tested image; the previous malformed DFL boxes and SRAM allocation failures were not observed.
+All 30 supplied model profiles completed end-to-end RGB inference. The classic 640×640 reference image remained byte-identical to the previous exact result. On the supplied image, YOLOv5su produced the same selected-detection counts as the previous exact host reference at 1280×1024 (34) and 1920×1088 (32), with visually aligned boxes. The previous malformed DFL boxes and SRAM allocation failures were not observed. These single-image checks are functional release gates; a customer dataset-level mAP comparison is still required before claiming statistical accuracy equivalence.
 
 #### SDK 1.6.12.1 RGB performance
 
 | Model | Preprocess | Model | Postprocess | End-to-end | End-to-end FPS | OpenRT model FPS | Accelerator compute FPS |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| YOLOv5n 640×640 | 1.619 ms | 3.092 ms | 5.652 ms | 12.166 ms | 82.196 | 323.389 | 212.278 |
-| YOLOv5s 640×640 | 1.787 ms | 4.333 ms | 6.399 ms | 14.703 ms | 68.011 | 230.783 | 163.389 |
-| YOLOv5m 640×640 | 1.818 ms | 10.603 ms | 6.478 ms | 21.422 ms | 46.682 | 94.311 | 80.506 |
-| YOLOv5l 640×640 | 1.569 ms | 16.681 ms | 5.964 ms | 26.598 ms | 37.597 | 59.950 | 54.795 |
-| YOLOv5x 640×640 | 1.693 ms | 30.629 ms | 6.279 ms | 41.097 ms | 24.333 | 32.648 | 30.938 |
-| YOLOv5nu 640×640 | 1.626 ms | 3.439 ms | 3.161 ms | 10.270 ms | 97.370 | 290.782 | 124.416 |
-| YOLOv5su 640×640 | 1.661 ms | 4.964 ms | 3.206 ms | 11.938 ms | 83.763 | 201.450 | 103.928 |
-| YOLOv5mu 640×640 | 1.815 ms | 12.056 ms | 4.115 ms | 20.427 ms | 48.955 | 82.946 | 55.857 |
-| YOLOv5lu 640×640 | 1.986 ms | 19.093 ms | 4.155 ms | 27.726 ms | 36.068 | 52.375 | 39.794 |
-| YOLOv5xu 640×640 | 1.763 ms | 34.440 ms | 3.987 ms | 42.672 ms | 23.434 | 29.036 | 24.981 |
-| YOLOv5n 1280×1024 | 3.151 ms | 13.843 ms | 18.886 ms | 38.033 ms | 26.293 | 72.236 | 58.844 |
-| YOLOv5s 1280×1024 | 3.322 ms | 19.197 ms | 18.879 ms | 43.823 ms | 22.819 | 52.092 | 44.407 |
-| YOLOv5m 1280×1024 | 3.394 ms | 39.358 ms | 18.827 ms | 64.032 ms | 15.617 | 25.408 | 23.391 |
-| YOLOv5l 1280×1024 | 3.361 ms | 60.521 ms | 19.451 ms | 86.017 ms | 11.626 | 16.523 | 15.654 |
-| YOLOv5x 1280×1024 | 3.218 ms | 116.984 ms | 19.128 ms | 141.931 ms | 7.046 | 8.548 | 8.319 |
-| YOLOv5nu 1280×1024 | 3.387 ms | 10.552 ms | 25.280 ms | 41.544 ms | 24.071 | 94.772 | 71.741 |
-| YOLOv5su 1280×1024 | 3.390 ms | 18.273 ms | 21.890 ms | 45.786 ms | 21.841 | 54.725 | 46.162 |
-| YOLOv5mu 1280×1024 | 3.367 ms | 41.049 ms | 22.213 ms | 69.010 ms | 14.491 | 24.361 | 22.514 |
-| YOLOv5lu 1280×1024 | 3.435 ms | 65.885 ms | 24.115 ms | 95.961 ms | 10.421 | 15.178 | 14.426 |
-| YOLOv5xu 1280×1024 | 3.351 ms | 127.660 ms | 23.144 ms | 156.801 ms | 6.378 | 7.833 | 7.633 |
-| YOLOv5n 1920×1088 | 5.621 ms | 21.066 ms | 26.614 ms | 55.969 ms | 17.867 | 47.470 | 37.471 |
-| YOLOv5s 1920×1088 | 5.644 ms | 30.657 ms | 26.632 ms | 65.505 ms | 15.266 | 32.619 | 27.547 |
-| YOLOv5m 1920×1088 | 5.753 ms | 68.439 ms | 26.989 ms | 104.026 ms | 9.613 | 14.611 | 13.479 |
-| YOLOv5l 1920×1088 | 5.696 ms | 100.996 ms | 26.586 ms | 136.039 ms | 7.351 | 9.901 | 9.373 |
-| YOLOv5x 1920×1088 | 5.691 ms | 178.492 ms | 26.131 ms | 213.059 ms | 4.694 | 5.602 | 5.429 |
-| YOLOv5nu 1920×1088 | 5.734 ms | 17.915 ms | 30.701 ms | 57.095 ms | 17.515 | 55.819 | 42.285 |
-| YOLOv5su 1920×1088 | 5.611 ms | 30.072 ms | 30.930 ms | 69.150 ms | 14.461 | 33.254 | 28.025 |
-| YOLOv5mu 1920×1088 | 5.728 ms | 71.795 ms | 29.771 ms | 110.073 ms | 9.085 | 13.929 | 12.899 |
-| YOLOv5lu 1920×1088 | 5.507 ms | 108.301 ms | 31.463 ms | 147.891 ms | 6.762 | 9.234 | 8.787 |
-| YOLOv5xu 1920×1088 | 5.782 ms | 193.915 ms | 31.148 ms | 233.638 ms | 4.280 | 5.157 | 5.008 |
+| YOLOv5n 640×640 | 1.645 ms | 3.312 ms | 3.592 ms | 10.742 ms | 93.089 | 301.935 | 116.971 |
+| YOLOv5s 640×640 | 1.518 ms | 4.276 ms | 3.253 ms | 11.097 ms | 90.118 | 233.854 | 110.523 |
+| YOLOv5m 640×640 | 1.706 ms | 10.527 ms | 4.175 ms | 18.811 ms | 53.160 | 94.996 | 60.947 |
+| YOLOv5l 640×640 | 1.732 ms | 16.957 ms | 5.034 ms | 26.381 ms | 37.906 | 58.974 | 42.153 |
+| YOLOv5x 640×640 | 1.694 ms | 30.790 ms | 4.887 ms | 39.996 ms | 25.002 | 32.478 | 26.758 |
+| YOLOv5nu 640×640 | 1.727 ms | 3.525 ms | 2.164 ms | 9.510 ms | 105.152 | 283.650 | 134.829 |
+| YOLOv5su 640×640 | 1.657 ms | 5.108 ms | 2.129 ms | 11.236 ms | 89.002 | 195.752 | 112.427 |
+| YOLOv5mu 640×640 | 1.745 ms | 12.308 ms | 3.721 ms | 20.458 ms | 48.880 | 81.246 | 56.262 |
+| YOLOv5lu 640×640 | 1.793 ms | 19.217 ms | 3.229 ms | 26.857 ms | 37.234 | 52.036 | 41.256 |
+| YOLOv5xu 640×640 | 1.727 ms | 34.647 ms | 3.790 ms | 42.879 ms | 23.322 | 28.863 | 24.898 |
+| YOLOv5n 1280×1024 | 3.350 ms | 14.759 ms | 9.112 ms | 29.984 ms | 33.351 | 67.754 | 36.736 |
+| YOLOv5s 1280×1024 | 3.345 ms | 19.659 ms | 9.069 ms | 34.918 ms | 28.639 | 50.867 | 31.178 |
+| YOLOv5m 1280×1024 | 3.372 ms | 39.360 ms | 9.000 ms | 54.443 ms | 18.368 | 25.406 | 19.330 |
+| YOLOv5l 1280×1024 | 3.411 ms | 60.746 ms | 9.768 ms | 76.922 ms | 13.000 | 16.462 | 13.527 |
+| YOLOv5x 1280×1024 | 3.390 ms | 117.560 ms | 9.174 ms | 132.925 ms | 7.523 | 8.506 | 7.685 |
+| YOLOv5nu 1280×1024 | 3.375 ms | 8.985 ms | 13.391 ms | 28.226 ms | 35.428 | 111.302 | 38.834 |
+| YOLOv5su 1280×1024 | 3.381 ms | 17.011 ms | 14.378 ms | 37.327 ms | 26.790 | 58.784 | 28.760 |
+| YOLOv5mu 1280×1024 | 3.386 ms | 39.617 ms | 14.624 ms | 60.242 ms | 16.600 | 25.242 | 17.353 |
+| YOLOv5lu 1280×1024 | 3.398 ms | 63.756 ms | 14.552 ms | 84.332 ms | 11.858 | 15.685 | 12.239 |
+| YOLOv5xu 1280×1024 | 3.392 ms | 125.907 ms | 14.383 ms | 146.340 ms | 6.833 | 7.942 | 6.960 |
+| YOLOv5n 1920×1088 | 5.592 ms | 21.343 ms | 14.431 ms | 44.417 ms | 22.514 | 46.853 | 24.174 |
+| YOLOv5s 1920×1088 | 5.561 ms | 30.875 ms | 14.508 ms | 53.850 ms | 18.570 | 32.388 | 19.629 |
+| YOLOv5m 1920×1088 | 5.551 ms | 68.177 ms | 14.450 ms | 91.218 ms | 10.963 | 14.668 | 11.341 |
+| YOLOv5l 1920×1088 | 5.565 ms | 100.823 ms | 14.356 ms | 123.766 ms | 8.080 | 9.918 | 8.282 |
+| YOLOv5x 1920×1088 | 5.554 ms | 178.208 ms | 14.217 ms | 201.009 ms | 4.975 | 5.611 | 5.051 |
+| YOLOv5nu 1920×1088 | 5.570 ms | 15.542 ms | 16.756 ms | 40.449 ms | 24.723 | 64.342 | 26.407 |
+| YOLOv5su 1920×1088 | 5.596 ms | 27.547 ms | 16.548 ms | 52.295 ms | 19.122 | 36.301 | 20.124 |
+| YOLOv5mu 1920×1088 | 5.548 ms | 69.206 ms | 16.689 ms | 94.053 ms | 10.632 | 14.450 | 10.936 |
+| YOLOv5lu 1920×1088 | 5.582 ms | 105.141 ms | 16.817 ms | 130.146 ms | 7.684 | 9.511 | 7.841 |
+| YOLOv5xu 1920×1088 | 5.581 ms | 191.065 ms | 17.173 ms | 216.438 ms | 4.620 | 5.234 | 4.677 |
 
-Each result is the average of 20 measured RGB frames after one complete-pipeline warmup. Engine construction and visualization are excluded. `OpenRT model FPS` is calculated from model execution time only. `Accelerator compute FPS` covers preprocessing, model execution, and device NMS where used; it excludes host result processing and transfers.
+Each result is the average of 20 measured RGB frames after one complete-pipeline warmup. Engine construction and visualization are excluded. End-to-end time includes the single H2D, RPP preprocessing, OpenRT inference, complete RPP postprocessing through source-coordinate restoration, the single compact D2H, and host record unpacking. `OpenRT model FPS` is calculated from model execution only. `Accelerator compute FPS` covers RPP preprocessing, model execution, and RPP postprocessing while excluding the Host/Device boundary transfers and host record unpacking.
 
 These values are reference measurements from the qualified RPP environment running SDK 1.6.12.1. Revalidate on the target accelerator, driver, firmware, and operating conditions before deployment sizing.
 
-### 1.6.11 and 1.6.12 reference comparison
-
-The two releases validate different exported model families, so the table below is a release-reference comparison rather than a controlled same-ONNX speedup claim. YOLOv5u contains a different detection architecture from classic YOLOv5.
-
-| Profile | 1.6.11 reference FPS | 1.6.12 reference FPS | Interpretation |
-|---|---:|---:|---|
-| Classic YOLOv5n 640×640 | 121.850 | 82.196 | 1.6.12 exact fallback preserves the classic output contract; no uplift is claimed. |
-| Classic YOLOv5s 640×640 | 104.840 | 68.011 | 1.6.12 exact fallback preserves the classic output contract; no uplift is claimed. |
-| YOLOv5nu 640×640 | Not qualified | 97.370 | New qualified `[84,N]` contract in 1.6.12. |
-| YOLOv5su 640×640 | Not qualified | 83.763 | New qualified `[84,N]` contract in 1.6.12. |
-
-### SDK 1.6.11 validated baseline
-
-The 1.6.11 application was validated with the four static FP32 COCO80 detection contracts below. Model files were local validation inputs only and are not repository or release artifacts.
-
-| Model family | Input | Output | Classes | Opset | Status |
-|---|---|---|---:|---:|---|
-| YOLOv5n/s/m/l/x P5 | `[1,3,640,640]` | `[1,25200,85]` | 80 | 12 | PASS |
-| YOLOv5n6/s6/m6/l6/x6 P6 | `[1,3,640,640]` | `[1,25500,85]` | 80 | 12 | PASS |
-| YOLOv5n/s/m/l/x P5 | `[1,3,1280,1024]` | `[1,80640,85]` | 80 | 19 | PASS |
-| YOLOv5n6/s6/m6/l6/x6 P6 | `[1,3,1280,1024]` | `[1,81600,85]` | 80 | 19 | PASS |
-
-P5 identifies the standard `yolov5n`, `yolov5s`, `yolov5m`, `yolov5l`, and `yolov5x` models. Classic P6 identifies the corresponding models with a `6` suffix: `yolov5n6`, `yolov5s6`, `yolov5m6`, `yolov5l6`, and `yolov5x6`.
-
-The 1.6.11 validation covered ONNX checker, OpenRT/RPP engine initialization, one complete-pipeline warmup, 20 measured RGB frames, RPP postprocessing, non-empty detections, and rendered result images. All 20 profiles also passed the I420 YUV application with one warmup and one measured frame.
-
-#### P5 640×640 performance
-
-| Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv5n 640×640 | 1.546 ms | 3.156 ms | 3.505 ms | 8.207 ms | 121.850 | PASS |
-| YOLOv5s 640×640 | 1.583 ms | 4.393 ms | 3.562 ms | 9.538 ms | 104.840 | PASS |
-| YOLOv5m 640×640 | 1.877 ms | 11.278 ms | 4.595 ms | 17.751 ms | 56.336 | PASS |
-| YOLOv5l 640×640 | 1.816 ms | 17.599 ms | 4.978 ms | 24.393 ms | 40.996 | PASS |
-| YOLOv5x 640×640 | 1.847 ms | 31.235 ms | 4.725 ms | 37.808 ms | 26.449 | PASS |
-
-#### P6 640×640 performance
-
-| Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv5n6 640×640 | 1.547 ms | 3.271 ms | 3.471 ms | 8.289 ms | 120.635 | PASS |
-| YOLOv5s6 640×640 | 1.581 ms | 4.555 ms | 3.566 ms | 9.701 ms | 103.077 | PASS |
-| YOLOv5m6 640×640 | 1.771 ms | 11.361 ms | 4.165 ms | 17.298 ms | 57.812 | PASS |
-| YOLOv5l6 640×640 | 1.806 ms | 18.446 ms | 4.852 ms | 25.104 ms | 39.834 | PASS |
-| YOLOv5x6 640×640 | 1.902 ms | 33.006 ms | 4.900 ms | 39.808 ms | 25.121 | PASS |
-
-#### P5 1280×1024 performance
-
-| Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv5n 1280×1024 | 2.861 ms | 13.401 ms | 9.982 ms | 26.244 ms | 38.104 | PASS |
-| YOLOv5s 1280×1024 | 2.936 ms | 18.476 ms | 10.283 ms | 31.695 ms | 31.551 | PASS |
-| YOLOv5m 1280×1024 | 3.115 ms | 38.957 ms | 10.318 ms | 52.390 ms | 19.088 | PASS |
-| YOLOv5l 1280×1024 | 2.821 ms | 60.542 ms | 10.106 ms | 73.469 ms | 13.611 | PASS |
-| YOLOv5x 1280×1024 | 2.805 ms | 115.032 ms | 10.302 ms | 128.139 ms | 7.804 | PASS |
-
-#### P6 1280×1024 performance
-
-| Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv5n6 1280×1024 | 3.096 ms | 13.737 ms | 10.406 ms | 27.240 ms | 36.711 | PASS |
-| YOLOv5s6 1280×1024 | 3.145 ms | 18.483 ms | 10.249 ms | 31.877 ms | 31.371 | PASS |
-| YOLOv5m6 1280×1024 | 2.993 ms | 39.542 ms | 10.427 ms | 52.962 ms | 18.882 | PASS |
-| YOLOv5l6 1280×1024 | 3.021 ms | 61.985 ms | 10.422 ms | 75.428 ms | 13.258 | PASS |
-| YOLOv5x6 1280×1024 | 2.977 ms | 116.766 ms | 10.521 ms | 130.264 ms | 7.677 | PASS |
-
-Each result is the average of 20 measured complete-pipeline frames after one warmup. End-to-end latency is `preprocess + inference + postprocess`; it excludes engine initialization and visualization. These measurements are reference results from the validated RPP environment and are not cross-platform performance guarantees.
-
-> **Note:** Revalidate performance on the target accelerator and software stack before capacity planning or deployment sizing.
 
 ## Appendix: Export ONNX From a PT Model
 
@@ -571,8 +509,6 @@ scripts/benchmark.sh --model /path/to/yolov5_model.onnx --demo rgb --loop 20
   本地模型放置目录。目录本身保留在 Git 中，但模型文件不会提交。
 - `third_party/argparse/`
   应用可执行程序使用的 `argparse` header-only 依赖。
-- `third_party/rpp_nms_opt/`
-  使用本机 SDK 编译的应用内优化 NMS 源码；无需预编译 NMS 共享库。
 
 本仓库不包含 ONNX 模型文件，也不在 Git 中跟踪此类文件。编译过程与模型是否存在无关，也不会下载或校验 ONNX。运行时应通过 `-m/--model` 传入模型；如果省略该参数，脚本仅在用户已将模型放置为 `weights/yolov5s.onnx` 时使用该文件，否则会输出明确的模型路径错误并退出。可视化使用的类别名称来自 `src/yolov5/labels.cpp` 中内置的 MS COCO 80 类列表 `coco80_class_labels()`，顺序与标准 YOLOv5 COCO 预训练模型一致。
 
@@ -751,6 +687,14 @@ build/bin/yolov5_yuv_frame_demo \
 +------------------------+
 ```
 
+每个测量帧遵循固定的数据传输路径：
+
+```text
+Host 输入 -- 一次 H2D --> RPP 前处理 -> OpenRT 推理 -> RPP 后处理/NMS -- 一次紧凑结果 D2H --> Host 检测结果
+```
+
+前处理、推理、必要时的 DFL 解码、置信度规约、NMS、原图坐标恢复和结果压缩全部在 RPP 上执行，中间 tensor 不回传 CPU。为满足 24 MiB SRAM 限制而进行的 DDR↔SRAM 分段搬运仅发生在 device 内部，不会增加 H2D 或 D2H。唯一的 D2H payload 是固定 7,232 字节的紧凑检测结果包。
+
 ## 集成参考
 
 以下组件提供主要的 C++ 集成接口：
@@ -759,8 +703,8 @@ build/bin/yolov5_yuv_frame_demo \
   OpenRT on RPP 推理组件，负责模型加载、engine 初始化、buffer 分配和推理执行。
 - [`rpp/preprocess/rpp_yolo_preprocessor.*`](rpp/preprocess/README.md)
   RGB、BGR 和 I420 输入的 RPP 前处理。
-- [`rpp/postprocess/rpp_yolo_postprocessor.*`](rpp/postprocess/README.md)
-  YOLO 输出解码和 NMS 的 RPP 后处理。
+- [`rpp/postprocess/rpp_exact_yolo_postprocessor.*`](rpp/postprocess/README.md)
+  负责输出解码、置信度规约、NMS 和紧凑结果生成的 RPP 后处理。
 - [`src/yolov5/yolo_pipeline.*`](src/yolov5/README.md)
   YOLOv5 pipeline 组装层。每次调用执行一次 RPP 前处理、推理和 RPP 后处理，不隐藏 warmup。
 - `src/perf/perf_trace_session.*`
@@ -775,7 +719,7 @@ build/bin/yolov5_yuv_frame_demo \
 - 模型和图片选择的命令行参数组织方式
 - YOLOv5 风格模型的输入前处理逻辑
 - 推理 engine 初始化和创建流程
-- RPP 执行路径中的 host/device buffer 使用方式
+- 固定的单帧传输约束：一次输入 H2D 和一次紧凑结果 D2H
 - 检测结果解码、NMS 和图片可视化逻辑
 - 自动处理经典 `[N,85]` 与 YOLOv5u `[84,N]` 检测头，包括高分辨率下的自适应多尺度拆分
 
@@ -803,137 +747,69 @@ build/bin/yolov5_yuv_frame_demo \
 
 ### SDK 1.6.12.1 验证（1.6.12 分支）
 
-SDK 1.6.12.1 runtime 同时接受经典行优先输出和 YOLOv5u 通道优先输出。在 1280×1024 与 1920×1088 下，应用会在需要时自动按通道拆分前处理，并在模型末端大张量拼接前导出三个检测尺度。YOLOv5u 的 DFL 回归与类别 logits 使用独立 BF16 binding，并在 host 端执行精确解码。该机制在保持“前处理、OpenRT 推理、后处理”三阶段架构的同时，将各加速器工作区控制在可用 SRAM 范围内。
+SDK 1.6.12.1 runtime 同时接受经典行优先输出和 YOLOv5u 通道优先输出。在 1280×1024 与 1920×1088 下，应用会在需要时自动按通道拆分前处理，并在模型末端大张量拼接前暴露检测尺度 binding。YOLOv5u 的 DFL 回归与类别数据使用独立 BF16 binding，由 RPP 直接解码。该机制在保持“前处理、OpenRT 推理、后处理”清晰架构的同时，将各加速器工作区控制在可用 SRAM 范围内。
 
 1.6.12 实现覆盖以下三项发布要求：
 
 | 能力 | 实现方式 | 客户价值 |
 |---|---|---|
 | 完整经典模型系列 | 支持 640×640、1280×1024 和 1920×1088 下的 YOLOv5 n/s/m/l/x。 | 一套应用覆盖全部已发布的经典模型规格。 |
-| 高分辨率 YOLOv5u 正确解码 | DFL 回归与类别 logits 独立输出，在 host 端执行 FP32 DFL 解码与精确 NMS。 | 1280×1024 YOLOv5su/mu/lu/xu 不再出现 DFL 检测框异常，且无需修改 ONNX。 |
-| 24 MiB SRAM 自动适配 | 前处理按通道拆分；经典模型按检测尺度拆分；YOLOv5u 按尺度及 DFL/类别平面拆分；最终在 DDR 合并 binding。 | 所有已发布的 1920×1088 规格无需手动修改模型，也不依赖 Graph 运行路径。 |
+| 高分辨率 YOLOv5u 正确解码 | DFL 回归与类别数据使用独立 binding，并在 RPP 上执行 DFL 解码、置信度规约与 NMS。 | 1280×1024 YOLOv5su/mu/lu/xu 不再出现 DFL 检测框异常，且无需修改 ONNX。 |
+| 24 MiB SRAM 自动适配 | 前处理按通道拆分；经典模型按检测尺度拆分；YOLOv5u 按尺度及 DFL/类别平面拆分；RPP 直接消费拆分后的 binding。 | 所有已发布的 1920×1088 规格无需手动修改模型，也不依赖 Graph 运行路径。 |
+| 单一 Host/Device 边界 | 每帧仅执行一次输入 H2D 和一次紧凑结果 D2H，全部模型处理均保留在 RPP。 | 消除中间 CPU 处理和重复 Host↔Device tensor 搬运。 |
 
 应用始终采用清晰的“前处理 → OpenRT 推理 → 后处理”流程，不重写 ONNX，也不启用完整 Graph 执行模式。
 
 | 模型 | 输入 | ONNX 输出 | RGB 验证 | 后处理路径 | 状态 |
 |---|---|---|---|---|---|
-| YOLOv5n/s/m/l/x | 640×640 | `[1,25200,85]` | 20 帧正式测量、非空检测、成功输出检测图 | BF16 精确回退 | 通过 |
-| YOLOv5nu/su/mu/lu/xu | 640×640 | `[1,84,8400]` | 20 帧正式测量、非空检测、成功输出检测图 | RPP 优化 NMS | 通过 |
-| YOLOv5n/s/m/l/x | 1280×1024 | `[1,80640,85]` | 20 帧正式测量与 FP32 参考抽样 | 自适应三尺度输出 | 通过 |
-| YOLOv5nu/su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | 20 帧正式测量与 FP32 参考抽样 | DFL/类别拆分输出与精确解码 | 通过 |
-| YOLOv5n/s/m/l/x | 1920×1088 | `[1,128520,85]` | 20 帧正式测量与 FP32 参考抽样 | 按通道拆分前处理与三尺度输出 | 通过 |
-| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | 20 帧正式测量与 FP32 参考抽样 | 按通道拆分前处理与 DFL/类别拆分输出 | 通过 |
+| YOLOv5n/s/m/l/x | 640×640 | `[1,25200,85]` | 20 帧正式测量、非空检测、成功输出检测图 | RPP 置信度规约与 NMS | 通过 |
+| YOLOv5nu/su/mu/lu/xu | 640×640 | `[1,84,8400]` | 20 帧正式测量、非空检测、成功输出检测图 | RPP DFL 解码与 NMS | 通过 |
+| YOLOv5n/s/m/l/x | 1280×1024 | `[1,80640,85]` | 20 帧正式测量与结果抽样 | RPP 自适应三尺度输出与 NMS | 通过 |
+| YOLOv5nu/su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | 20 帧正式测量与结果抽样 | RPP 拆分 binding DFL 解码与 NMS | 通过 |
+| YOLOv5n/s/m/l/x | 1920×1088 | `[1,128520,85]` | 20 帧正式测量与结果抽样 | RPP 按通道拆分前处理、尺度输出与 NMS | 通过 |
+| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | 20 帧正式测量与结果抽样 | RPP 按通道拆分前处理、DFL 解码与 NMS | 通过 |
 
-用户提供的 30 个模型规格均完成端到端 RGB 推理。在置信度阈值为 `0.2` 时，1280×1024 与 1920×1088 的 BF16 结果相对 FP32 ONNX Runtime 参考最多相差 3 个选中检测；此前的 DFL 框异常和 SRAM 分配失败均未再出现。
+用户提供的 30 个模型规格均完成端到端 RGB 推理。经典 640×640 参考图的结果与此前精确结果保持逐字节一致。在用户提供的单张图片上，YOLOv5su 在 1280×1024（34 个）和 1920×1088（32 个）的选中检测数量与此前精确 Host 参考一致，检测框目视对齐；此前的 DFL 框异常和 SRAM 分配失败均未再出现。这些单图检查属于功能发布门槛；在宣称统计意义上的精度等价前，仍需使用客户数据集完成 mAP 对比。
 
 #### SDK 1.6.12.1 RGB 性能
 
 | 模型 | 前处理 | 模型 | 后处理 | 端到端 | 端到端 FPS | OpenRT 模型 FPS | 加速计算 FPS |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| YOLOv5n 640×640 | 1.619 ms | 3.092 ms | 5.652 ms | 12.166 ms | 82.196 | 323.389 | 212.278 |
-| YOLOv5s 640×640 | 1.787 ms | 4.333 ms | 6.399 ms | 14.703 ms | 68.011 | 230.783 | 163.389 |
-| YOLOv5m 640×640 | 1.818 ms | 10.603 ms | 6.478 ms | 21.422 ms | 46.682 | 94.311 | 80.506 |
-| YOLOv5l 640×640 | 1.569 ms | 16.681 ms | 5.964 ms | 26.598 ms | 37.597 | 59.950 | 54.795 |
-| YOLOv5x 640×640 | 1.693 ms | 30.629 ms | 6.279 ms | 41.097 ms | 24.333 | 32.648 | 30.938 |
-| YOLOv5nu 640×640 | 1.626 ms | 3.439 ms | 3.161 ms | 10.270 ms | 97.370 | 290.782 | 124.416 |
-| YOLOv5su 640×640 | 1.661 ms | 4.964 ms | 3.206 ms | 11.938 ms | 83.763 | 201.450 | 103.928 |
-| YOLOv5mu 640×640 | 1.815 ms | 12.056 ms | 4.115 ms | 20.427 ms | 48.955 | 82.946 | 55.857 |
-| YOLOv5lu 640×640 | 1.986 ms | 19.093 ms | 4.155 ms | 27.726 ms | 36.068 | 52.375 | 39.794 |
-| YOLOv5xu 640×640 | 1.763 ms | 34.440 ms | 3.987 ms | 42.672 ms | 23.434 | 29.036 | 24.981 |
-| YOLOv5n 1280×1024 | 3.151 ms | 13.843 ms | 18.886 ms | 38.033 ms | 26.293 | 72.236 | 58.844 |
-| YOLOv5s 1280×1024 | 3.322 ms | 19.197 ms | 18.879 ms | 43.823 ms | 22.819 | 52.092 | 44.407 |
-| YOLOv5m 1280×1024 | 3.394 ms | 39.358 ms | 18.827 ms | 64.032 ms | 15.617 | 25.408 | 23.391 |
-| YOLOv5l 1280×1024 | 3.361 ms | 60.521 ms | 19.451 ms | 86.017 ms | 11.626 | 16.523 | 15.654 |
-| YOLOv5x 1280×1024 | 3.218 ms | 116.984 ms | 19.128 ms | 141.931 ms | 7.046 | 8.548 | 8.319 |
-| YOLOv5nu 1280×1024 | 3.387 ms | 10.552 ms | 25.280 ms | 41.544 ms | 24.071 | 94.772 | 71.741 |
-| YOLOv5su 1280×1024 | 3.390 ms | 18.273 ms | 21.890 ms | 45.786 ms | 21.841 | 54.725 | 46.162 |
-| YOLOv5mu 1280×1024 | 3.367 ms | 41.049 ms | 22.213 ms | 69.010 ms | 14.491 | 24.361 | 22.514 |
-| YOLOv5lu 1280×1024 | 3.435 ms | 65.885 ms | 24.115 ms | 95.961 ms | 10.421 | 15.178 | 14.426 |
-| YOLOv5xu 1280×1024 | 3.351 ms | 127.660 ms | 23.144 ms | 156.801 ms | 6.378 | 7.833 | 7.633 |
-| YOLOv5n 1920×1088 | 5.621 ms | 21.066 ms | 26.614 ms | 55.969 ms | 17.867 | 47.470 | 37.471 |
-| YOLOv5s 1920×1088 | 5.644 ms | 30.657 ms | 26.632 ms | 65.505 ms | 15.266 | 32.619 | 27.547 |
-| YOLOv5m 1920×1088 | 5.753 ms | 68.439 ms | 26.989 ms | 104.026 ms | 9.613 | 14.611 | 13.479 |
-| YOLOv5l 1920×1088 | 5.696 ms | 100.996 ms | 26.586 ms | 136.039 ms | 7.351 | 9.901 | 9.373 |
-| YOLOv5x 1920×1088 | 5.691 ms | 178.492 ms | 26.131 ms | 213.059 ms | 4.694 | 5.602 | 5.429 |
-| YOLOv5nu 1920×1088 | 5.734 ms | 17.915 ms | 30.701 ms | 57.095 ms | 17.515 | 55.819 | 42.285 |
-| YOLOv5su 1920×1088 | 5.611 ms | 30.072 ms | 30.930 ms | 69.150 ms | 14.461 | 33.254 | 28.025 |
-| YOLOv5mu 1920×1088 | 5.728 ms | 71.795 ms | 29.771 ms | 110.073 ms | 9.085 | 13.929 | 12.899 |
-| YOLOv5lu 1920×1088 | 5.507 ms | 108.301 ms | 31.463 ms | 147.891 ms | 6.762 | 9.234 | 8.787 |
-| YOLOv5xu 1920×1088 | 5.782 ms | 193.915 ms | 31.148 ms | 233.638 ms | 4.280 | 5.157 | 5.008 |
+| YOLOv5n 640×640 | 1.645 ms | 3.312 ms | 3.592 ms | 10.742 ms | 93.089 | 301.935 | 116.971 |
+| YOLOv5s 640×640 | 1.518 ms | 4.276 ms | 3.253 ms | 11.097 ms | 90.118 | 233.854 | 110.523 |
+| YOLOv5m 640×640 | 1.706 ms | 10.527 ms | 4.175 ms | 18.811 ms | 53.160 | 94.996 | 60.947 |
+| YOLOv5l 640×640 | 1.732 ms | 16.957 ms | 5.034 ms | 26.381 ms | 37.906 | 58.974 | 42.153 |
+| YOLOv5x 640×640 | 1.694 ms | 30.790 ms | 4.887 ms | 39.996 ms | 25.002 | 32.478 | 26.758 |
+| YOLOv5nu 640×640 | 1.727 ms | 3.525 ms | 2.164 ms | 9.510 ms | 105.152 | 283.650 | 134.829 |
+| YOLOv5su 640×640 | 1.657 ms | 5.108 ms | 2.129 ms | 11.236 ms | 89.002 | 195.752 | 112.427 |
+| YOLOv5mu 640×640 | 1.745 ms | 12.308 ms | 3.721 ms | 20.458 ms | 48.880 | 81.246 | 56.262 |
+| YOLOv5lu 640×640 | 1.793 ms | 19.217 ms | 3.229 ms | 26.857 ms | 37.234 | 52.036 | 41.256 |
+| YOLOv5xu 640×640 | 1.727 ms | 34.647 ms | 3.790 ms | 42.879 ms | 23.322 | 28.863 | 24.898 |
+| YOLOv5n 1280×1024 | 3.350 ms | 14.759 ms | 9.112 ms | 29.984 ms | 33.351 | 67.754 | 36.736 |
+| YOLOv5s 1280×1024 | 3.345 ms | 19.659 ms | 9.069 ms | 34.918 ms | 28.639 | 50.867 | 31.178 |
+| YOLOv5m 1280×1024 | 3.372 ms | 39.360 ms | 9.000 ms | 54.443 ms | 18.368 | 25.406 | 19.330 |
+| YOLOv5l 1280×1024 | 3.411 ms | 60.746 ms | 9.768 ms | 76.922 ms | 13.000 | 16.462 | 13.527 |
+| YOLOv5x 1280×1024 | 3.390 ms | 117.560 ms | 9.174 ms | 132.925 ms | 7.523 | 8.506 | 7.685 |
+| YOLOv5nu 1280×1024 | 3.375 ms | 8.985 ms | 13.391 ms | 28.226 ms | 35.428 | 111.302 | 38.834 |
+| YOLOv5su 1280×1024 | 3.381 ms | 17.011 ms | 14.378 ms | 37.327 ms | 26.790 | 58.784 | 28.760 |
+| YOLOv5mu 1280×1024 | 3.386 ms | 39.617 ms | 14.624 ms | 60.242 ms | 16.600 | 25.242 | 17.353 |
+| YOLOv5lu 1280×1024 | 3.398 ms | 63.756 ms | 14.552 ms | 84.332 ms | 11.858 | 15.685 | 12.239 |
+| YOLOv5xu 1280×1024 | 3.392 ms | 125.907 ms | 14.383 ms | 146.340 ms | 6.833 | 7.942 | 6.960 |
+| YOLOv5n 1920×1088 | 5.592 ms | 21.343 ms | 14.431 ms | 44.417 ms | 22.514 | 46.853 | 24.174 |
+| YOLOv5s 1920×1088 | 5.561 ms | 30.875 ms | 14.508 ms | 53.850 ms | 18.570 | 32.388 | 19.629 |
+| YOLOv5m 1920×1088 | 5.551 ms | 68.177 ms | 14.450 ms | 91.218 ms | 10.963 | 14.668 | 11.341 |
+| YOLOv5l 1920×1088 | 5.565 ms | 100.823 ms | 14.356 ms | 123.766 ms | 8.080 | 9.918 | 8.282 |
+| YOLOv5x 1920×1088 | 5.554 ms | 178.208 ms | 14.217 ms | 201.009 ms | 4.975 | 5.611 | 5.051 |
+| YOLOv5nu 1920×1088 | 5.570 ms | 15.542 ms | 16.756 ms | 40.449 ms | 24.723 | 64.342 | 26.407 |
+| YOLOv5su 1920×1088 | 5.596 ms | 27.547 ms | 16.548 ms | 52.295 ms | 19.122 | 36.301 | 20.124 |
+| YOLOv5mu 1920×1088 | 5.548 ms | 69.206 ms | 16.689 ms | 94.053 ms | 10.632 | 14.450 | 10.936 |
+| YOLOv5lu 1920×1088 | 5.582 ms | 105.141 ms | 16.817 ms | 130.146 ms | 7.684 | 9.511 | 7.841 |
+| YOLOv5xu 1920×1088 | 5.581 ms | 191.065 ms | 17.173 ms | 216.438 ms | 4.620 | 5.234 | 4.677 |
 
-每项结果均为完整 pipeline warmup 1 次后正式测量 20 帧的平均值，不包含 engine 构建和可视化。`OpenRT 模型 FPS` 仅根据模型执行时间计算。`加速计算 FPS` 包含前处理、模型执行及使用设备 NMS 时的 NMS 设备时间，不包含 host 结果处理和数据传输。
+每项结果均为完整 pipeline warmup 1 次后正式测量 20 帧的平均值，不包含 engine 构建和可视化。端到端时间包含唯一的一次 H2D、RPP 前处理、OpenRT 推理、直至原图坐标恢复的完整 RPP 后处理、唯一的一次紧凑 D2H 和 host 记录解包。`OpenRT 模型 FPS` 仅根据模型执行时间计算；`加速计算 FPS` 包含 RPP 前处理、模型执行和 RPP 后处理，不包含 Host/Device 边界传输及 host 记录解包。
 
 以上数据来自运行 SDK 1.6.12.1 的已验证 RPP 环境，仅作为性能参考。用于部署容量评估前，请在目标加速器、驱动、固件和实际运行条件下重新验证。
 
-### 1.6.11 与 1.6.12 参考对比
-
-两个版本验证的导出模型系列不同，因此下表是版本参考数据对比，不代表同一 ONNX 的受控性能提升。YOLOv5u 与经典 YOLOv5 使用不同的检测架构。
-
-| 规格 | 1.6.11 参考 FPS | 1.6.12 参考 FPS | 说明 |
-|---|---:|---:|---|
-| 经典 YOLOv5n 640×640 | 121.850 | 82.196 | 1.6.12 使用精确回退保持经典输出合同，不宣称性能提升。 |
-| 经典 YOLOv5s 640×640 | 104.840 | 68.011 | 1.6.12 使用精确回退保持经典输出合同，不宣称性能提升。 |
-| YOLOv5nu 640×640 | 未验证 | 97.370 | 1.6.12 新增通过资格验证的 `[84,N]` 合同。 |
-| YOLOv5su 640×640 | 未验证 | 83.763 | 1.6.12 新增通过资格验证的 `[84,N]` 合同。 |
-
-### SDK 1.6.11 已验证基线
-
-1.6.11 应用已验证下列四组静态 FP32 COCO80 检测合同。模型文件仅作为本地验证输入，不属于仓库或发布物。
-
-| 模型系列 | 输入 | 输出 | 类别数 | Opset | 状态 |
-|---|---|---|---:|---:|---|
-| YOLOv5n/s/m/l/x P5 | `[1,3,640,640]` | `[1,25200,85]` | 80 | 12 | PASS |
-| YOLOv5n6/s6/m6/l6/x6 P6 | `[1,3,640,640]` | `[1,25500,85]` | 80 | 12 | PASS |
-| YOLOv5n/s/m/l/x P5 | `[1,3,1280,1024]` | `[1,80640,85]` | 80 | 19 | PASS |
-| YOLOv5n6/s6/m6/l6/x6 P6 | `[1,3,1280,1024]` | `[1,81600,85]` | 80 | 19 | PASS |
-
-P5 表示标准 `yolov5n`、`yolov5s`、`yolov5m`、`yolov5l` 和 `yolov5x` 模型。经典 P6 表示名称带 `6` 后缀的对应模型：`yolov5n6`、`yolov5s6`、`yolov5m6`、`yolov5l6` 和 `yolov5x6`。
-
-1.6.11 验证内容包括 ONNX checker、OpenRT/RPP engine 初始化、1 次完整 pipeline warmup、20 帧 RGB 正式测量、RPP 后处理、非空检测结果和检测图输出。全部 20 个规格还通过了 I420 YUV 应用验证，每项执行 1 次 warmup 和 1 帧正式测量。
-
-#### P5 640×640 性能
-
-| 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv5n 640×640 | 1.546 ms | 3.156 ms | 3.505 ms | 8.207 ms | 121.850 | PASS |
-| YOLOv5s 640×640 | 1.583 ms | 4.393 ms | 3.562 ms | 9.538 ms | 104.840 | PASS |
-| YOLOv5m 640×640 | 1.877 ms | 11.278 ms | 4.595 ms | 17.751 ms | 56.336 | PASS |
-| YOLOv5l 640×640 | 1.816 ms | 17.599 ms | 4.978 ms | 24.393 ms | 40.996 | PASS |
-| YOLOv5x 640×640 | 1.847 ms | 31.235 ms | 4.725 ms | 37.808 ms | 26.449 | PASS |
-
-#### P6 640×640 性能
-
-| 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv5n6 640×640 | 1.547 ms | 3.271 ms | 3.471 ms | 8.289 ms | 120.635 | PASS |
-| YOLOv5s6 640×640 | 1.581 ms | 4.555 ms | 3.566 ms | 9.701 ms | 103.077 | PASS |
-| YOLOv5m6 640×640 | 1.771 ms | 11.361 ms | 4.165 ms | 17.298 ms | 57.812 | PASS |
-| YOLOv5l6 640×640 | 1.806 ms | 18.446 ms | 4.852 ms | 25.104 ms | 39.834 | PASS |
-| YOLOv5x6 640×640 | 1.902 ms | 33.006 ms | 4.900 ms | 39.808 ms | 25.121 | PASS |
-
-#### P5 1280×1024 性能
-
-| 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv5n 1280×1024 | 2.861 ms | 13.401 ms | 9.982 ms | 26.244 ms | 38.104 | PASS |
-| YOLOv5s 1280×1024 | 2.936 ms | 18.476 ms | 10.283 ms | 31.695 ms | 31.551 | PASS |
-| YOLOv5m 1280×1024 | 3.115 ms | 38.957 ms | 10.318 ms | 52.390 ms | 19.088 | PASS |
-| YOLOv5l 1280×1024 | 2.821 ms | 60.542 ms | 10.106 ms | 73.469 ms | 13.611 | PASS |
-| YOLOv5x 1280×1024 | 2.805 ms | 115.032 ms | 10.302 ms | 128.139 ms | 7.804 | PASS |
-
-#### P6 1280×1024 性能
-
-| 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
-|---|---:|---:|---:|---:|---:|---|
-| YOLOv5n6 1280×1024 | 3.096 ms | 13.737 ms | 10.406 ms | 27.240 ms | 36.711 | PASS |
-| YOLOv5s6 1280×1024 | 3.145 ms | 18.483 ms | 10.249 ms | 31.877 ms | 31.371 | PASS |
-| YOLOv5m6 1280×1024 | 2.993 ms | 39.542 ms | 10.427 ms | 52.962 ms | 18.882 | PASS |
-| YOLOv5l6 1280×1024 | 3.021 ms | 61.985 ms | 10.422 ms | 75.428 ms | 13.258 | PASS |
-| YOLOv5x6 1280×1024 | 2.977 ms | 116.766 ms | 10.521 ms | 130.264 ms | 7.677 | PASS |
-
-每项结果均为完整 pipeline warmup 1 次后正式测量 20 帧的平均值。端到端耗时为 `前处理 + 推理 + 后处理`，不包含 engine 初始化和可视化。这些数据是已验证 RPP 环境下的参考结果，不构成跨平台性能保证。
-
-> **说明：** 进行容量规划或部署规格评估前，请在目标加速卡和软件栈上重新验证性能。
 
 ## 附录：从 PT 模型导出 ONNX
 

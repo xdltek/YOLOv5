@@ -69,6 +69,7 @@ public:
      * @brief Return the device buffer bound to the model output tensor.
      */
     void* getOutputDeviceBuffer() const;
+    std::vector<const void*> getPlanarDflOutputDeviceBuffers() const;
 
     /**
      * @brief Execute the runtime context synchronously with current device bindings.

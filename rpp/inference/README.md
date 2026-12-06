@@ -23,13 +23,15 @@ This module wraps OpenRT on RPP inference for the validated classic YOLOv5 n/s/m
 - `RppInferEngine::getInputDeviceBuffer()`
   Returns the device buffer consumed by preprocessing.
 - `RppInferEngine::getOutputDeviceBuffer()`
-  Returns the device buffer consumed by postprocessing.
+  Returns the classic detection output device buffer consumed by postprocessing.
+- `RppInferEngine::getPlanarDflOutputDeviceBuffers()`
+  Returns the per-scale DFL/class device bindings consumed directly by RPP postprocessing.
 
 ## Input And Output
 
 - Input: supported static, simplified YOLOv5 ONNX model path.
 - Input binding: FP32 model input tensor.
-- Output binding: normalized BF16 detection rows. High-resolution profiles can expose multiple scale or DFL/class bindings that are combined in DDR for postprocessing.
+- Output bindings: BF16 detection data. Classic high-resolution profiles may use a device-side scale concatenation; YOLOv5u profiles expose six per-scale DFL/class bindings that RPP postprocessing consumes directly without a host copy or full-output merge.
 
 ## Reuse Notes
 
@@ -64,13 +66,15 @@ The cache is stored under `<model-directory>/.engine_cache/`. Its key includes O
 - `RppInferEngine::getInputDeviceBuffer()`
   返回前处理写入的 device buffer。
 - `RppInferEngine::getOutputDeviceBuffer()`
-  返回后处理读取的 device buffer。
+  返回后处理读取的经典检测输出 device buffer。
+- `RppInferEngine::getPlanarDflOutputDeviceBuffers()`
+  返回 RPP 后处理直接消费的分尺度 DFL/类别 device binding。
 
 ## 输入输出
 
 - 输入：受支持的静态维度、已简化 YOLOv5 ONNX 模型路径。
 - 输入 binding：FP32 模型输入 tensor。
-- 输出 binding：归一化后的 BF16 检测行。高分辨率规格可使用多个尺度或 DFL/类别 binding，并在 DDR 中合并后交给后处理。
+- 输出 binding：BF16 检测数据。高分辨率经典模型可在 device 侧拼接各尺度输出；YOLOv5u 模型暴露六个分尺度 DFL/类别 binding，由 RPP 后处理直接消费，不回传 host，也不合并完整输出。
 
 ## 复用说明
 

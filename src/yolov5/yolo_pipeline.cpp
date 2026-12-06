@@ -3,7 +3,6 @@
 #include "perf_trace_session.h"
 #include "rpp_infer_engine.h"
 #include "rpp_exact_yolo_postprocessor.h"
-#include "rpp_yolo_postprocessor.h"
 #include "rpp_yolo_preprocessor.h"
 
 #include <Infer.h>
@@ -72,16 +71,10 @@ bool YoloV5Pipeline::init(const YoloV5PipelineOptions& options,
         infer_engine_->getOutputDataType() == infer1::DataType::kFLOAT;
     post.input_width = config_.input_width;
     post.input_height = config_.input_height;
-    post.geometry_policy = rpp_nms_opt::NmsGeometryPolicy::Accuracy;
-    post.iou_matrix_format = rpp_nms_opt::NmsIouMatrixFormat::Auto;
-    if (config_.output_rows <= 8400) {
-        postprocessor_ = std::make_unique<RppYoloPostprocessor>();
-        if (!postprocessor_->init(post)) return false;
-    }
-    else {
-        exact_postprocessor_ = std::make_unique<RppExactYoloPostprocessor>();
-        if (!exact_postprocessor_->init(post)) return false;
-    }
+    // DFL decode (when required), confidence evaluation, and NMS all execute on
+    // RPP. The host receives only one compact final result packet.
+    exact_postprocessor_ = std::make_unique<RppExactYoloPostprocessor>();
+    if (!exact_postprocessor_->init(post)) return false;
     initialized_ = true;
     std::cout << "[READY   ] Model output and validated postprocessing are configured\n";
     return true;
@@ -168,22 +161,24 @@ bool YoloV5Pipeline::runInput(const void* data, size_t bytes,
     result.inference_ms = milliseconds(inference_begin, Clock::now());
 
     RppPostprocessProfile postprocess;
-    const bool postprocess_ok = postprocessor_
-        ? postprocessor_->run(infer_engine_->getOutputDeviceBuffer(), letterbox,
-                              detections, nullptr, &postprocess)
-        : exact_postprocessor_->run(infer_engine_->getOutputDeviceBuffer(), letterbox,
-                                    detections, nullptr, &postprocess);
+    const std::vector<const void*> split_dfl_outputs =
+        infer_engine_->getPlanarDflOutputDeviceBuffers();
+    const bool postprocess_ok = exact_postprocessor_->run(
+        infer_engine_->getOutputDeviceBuffer(), letterbox, detections, nullptr,
+        &postprocess, split_dfl_outputs);
     if (!postprocess_ok) {
         std::cerr << "YOLO postprocessing failed.\n";
         return false;
     }
-    result.postprocess_ms = postprocess.device_total_ms + postprocess.host_parse_ms;
+    // Stage timing names the complete accelerator-side postprocess only.
+    // D2H and host record unpacking are reported as separate boundaries.
+    result.postprocess_ms = postprocess.nms_device_ms;
     result.output_d2h_ms = postprocess.device_to_host_device_ms;
     result.output_d2h_bytes = postprocess.device_to_host_bytes;
     result.logical_output_bytes = postprocess.logical_output_bytes;
     result.host_parse_ms = postprocess.host_parse_ms;
     result.accelerator_compute_ms = result.preprocess_ms + result.inference_ms +
-                                    postprocess.nms_device_ms;
+                                    result.postprocess_ms;
     result.end_to_end_ms = milliseconds(total_begin, Clock::now());
     if (times != nullptr) *times = result;
     return true;

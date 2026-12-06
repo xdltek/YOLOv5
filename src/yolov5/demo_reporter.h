@@ -82,8 +82,6 @@ inline void print_summary(const YoloV5StageTimes& times,
     double input_kib = static_cast<double>(times.input_h2d_bytes) / 1024.0;
     double output_kib = static_cast<double>(times.output_d2h_bytes) / 1024.0;
     double logical_output_kib = static_cast<double>(times.logical_output_bytes) / 1024.0;
-    double nms_device_ms = std::max(
-        0.0, times.postprocess_ms - times.output_d2h_ms - times.host_parse_ms);
 
     std::cout << std::fixed << std::setprecision(3) << color(kBlue)
               << "\n+------------------------------------------------------------------+\n"
@@ -103,14 +101,13 @@ inline void print_summary(const YoloV5StageTimes& times,
               << "  Benchmark duration       : " << total_ms << " ms\n"
               << "  Detections (last frame)  : " << detection_count << "\n"
               << color(kBold) << "\n  PIPELINE BREAKDOWN (average per frame)\n" << color(kReset)
+              << "  Host/device transfers    : 1 H2D + 1 D2H / frame\n"
               << "  Input H2D transfer       : " << times.input_h2d_ms << " ms  (" << input_kib << " KiB)\n"
               << "  Preprocess               : " << times.preprocess_ms << " ms\n"
               << "  OpenRT model             : " << times.inference_ms << " ms\n"
-              << "  Postprocess total        : " << times.postprocess_ms << " ms\n"
-              << "  NMS device               : "
-              << nms_device_ms << " ms\n"
+              << "  RPP postprocess          : " << times.postprocess_ms << " ms\n"
               << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB)\n"
-              << "  Host result processing   : " << times.host_parse_ms << " ms\n"
+              << "  Host result unpacking    : " << times.host_parse_ms << " ms\n"
               << "  Logical result payload   : " << logical_output_kib << " KiB\n"
               << color(kBold) << "\n  RESULT\n" << color(kReset)
               << "  Visualization            : " << output_path << "\n"

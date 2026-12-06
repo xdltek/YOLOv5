@@ -123,7 +123,7 @@ bool RppYoloPreprocessor::init(int max_input_width, int max_input_height, int mo
 }
 
 /**
- * @brief Execute one source frame through H2D staging, RPP resize/normalize, and model-input copy.
+ * @brief Execute one source frame through the sole per-frame H2D, then RPP resize/normalize.
  */
 bool RppYoloPreprocessor::run(const PreprocessInput& input,
                               void* model_input_device,
@@ -145,7 +145,7 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
         return false;
     }
 
-    // Stage host input in reusable device DDR; device inputs pass through without an H2D copy.
+    // Stage host input once in reusable device DDR. All remaining copies are device-internal.
     void* device_input = nullptr;
     auto stage_start = ProfileClock::now();
     if (!copyHostInputToDevice(input, run_stream, &device_input)) {

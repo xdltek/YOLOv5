@@ -99,7 +99,7 @@ std::filesystem::path engineCachePath(const std::string& model_path, const std::
     std::filesystem::path model(model_path);
     std::ostringstream filename;
     filename << model.filename().string() << ".openrt" << OPENRT_VERSION
-             << ".sdk1612.phase2.planar-dfl-v5." << fingerprint << ".engine";
+             << ".sdk1612.phase2.planar-dfl-v6." << fingerprint << ".engine";
     return model.parent_path() / ".engine_cache" / filename.str();
 }
 
@@ -271,7 +271,17 @@ bool RppInferEngine::init()
             infer1::ITensor* tensors[] = {regression, class_logits};
             const char* roles[] = {"reg", "cls"};
             for (int role = 0; role < 2; ++role) {
-                infer1::IIdentityLayer* output = network->addIdentity(*tensors[role]);
+                infer1::ITensor* tensor = tensors[role];
+                if (role == 1) {
+                    infer1::IActivationLayer* sigmoid = network->addActivation(
+                        *tensor, infer1::ActivationType::kSIGMOID);
+                    if (sigmoid == nullptr) return false;
+                    sigmoid->setPrecision(infer1::DataType::kBF);
+                    sigmoid->setOutputType(0, infer1::DataType::kBF);
+                    sigmoid->getOutput(0)->setType(infer1::DataType::kBF);
+                    tensor = sigmoid->getOutput(0);
+                }
+                infer1::IIdentityLayer* output = network->addIdentity(*tensor);
                 if (output == nullptr) return false;
                 output->setPrecision(infer1::DataType::kBF);
                 output->setOutputType(0, infer1::DataType::kBF);
@@ -503,7 +513,7 @@ bool RppInferEngine::init()
         return false;
     }
 
-    if (output_names_.size() > 1) {
+    if (output_names_.size() > 1 && !output_is_planar_dfl_) {
         const std::size_t combined_bytes =
             output_tensor_size_ * samplesCommon::getElementSize(output_data_type_);
         if (rtMalloc(&combined_output_device_, combined_bytes) != rtError_t::rtSuccess) {
@@ -512,7 +522,13 @@ bool RppInferEngine::init()
             return false;
         }
         std::cout << "[ENGINE  ] Adaptive detection output split: "
-                  << output_names_.size() << " bindings across 3 scales, combined in DDR"
+                  << output_names_.size()
+                  << " bindings across 3 scales; device-only DDR concatenation"
+                  << std::endl;
+    }
+    else if (output_is_planar_dfl_) {
+        std::cout << "[ENGINE  ] Adaptive DFL output split: 6 bindings across 3 scales; "
+                     "RPP postprocess consumes them directly"
                   << std::endl;
     }
 
@@ -538,6 +554,17 @@ void* RppInferEngine::getOutputDeviceBuffer() const
         return combined_output_device_;
     }
     return buffer_ptr_ == nullptr ? nullptr : buffer_ptr_->getDeviceBuffer(output_name_);
+}
+
+std::vector<const void*> RppInferEngine::getPlanarDflOutputDeviceBuffers() const
+{
+    std::vector<const void*> outputs;
+    if (!output_is_planar_dfl_ || buffer_ptr_ == nullptr) return outputs;
+    outputs.reserve(output_names_.size());
+    for (const std::string& name : output_names_) {
+        outputs.push_back(buffer_ptr_->getDeviceBuffer(name));
+    }
+    return outputs;
 }
 
 /**

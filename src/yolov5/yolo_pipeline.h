@@ -19,7 +19,6 @@
  */
 class RppInferEngine;
 class RppExactYoloPostprocessor;
-class RppYoloPostprocessor;
 class RppYoloPreprocessor;
 
 /**
@@ -145,7 +144,6 @@ private:
 
     std::unique_ptr<RppInferEngine> infer_engine_;
     std::unique_ptr<RppYoloPreprocessor> preprocessor_;
-    std::unique_ptr<RppYoloPostprocessor> postprocessor_;
     std::unique_ptr<RppExactYoloPostprocessor> exact_postprocessor_;
 
     YoloV5PipelineOptions options_;

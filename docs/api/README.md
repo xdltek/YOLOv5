@@ -2,37 +2,30 @@
 
 # API Documentation
 
-Language switch: click [English](#english) or [中文](#chinese) to jump to the corresponding section.
+Language: **English** | [中文](#chinese)
 
-This page links to the main reusable API surfaces in the RPP-accelerated YOLOv5 application.
+This page links to the reusable interfaces in the RPP-accelerated YOLOv5 application.
 
 ## Modules
 
-Click a module path below to jump to its guide:
-
-- [RPP acceleration modules](../../rpp/README.md): RPP execution layer guide.
-- [RPP inference module](../../rpp/inference/README.md): OpenRT inference API guide.
-- [RPP preprocess module](../../rpp/preprocess/README.md): preprocessing API guide.
-- [RPP postprocess module](../../rpp/postprocess/README.md): postprocessing API guide.
-- [YOLOv5 application module](../../src/yolov5/README.md): pipeline API guide.
-- [Utility module](../../src/utils/README.md): shared utility guide.
-- [Performance trace helper](../../src/perf/README.md): perf trace guide.
-- [Script usage](../../README.md#quick-start): root README quick start.
-- [RGB image application](../../demos/rgb_image/README.md): RGB workload guide.
-- [I420 YUV frame application](../../demos/yuv_frame/README.md): YUV workload guide.
+- [RPP acceleration layer](../../rpp/README.md)
+- [OpenRT inference](../../rpp/inference/README.md)
+- [RPP preprocessing](../../rpp/preprocess/README.md)
+- [RPP postprocessing](../../rpp/postprocess/README.md)
+- [YOLOv5 application pipeline](../../src/yolov5/README.md)
+- [Shared utilities](../../src/utils/README.md)
+- [Performance tracing](../../src/perf/README.md)
+- [RGB image application](../../demos/rgb_image/README.md)
+- [I420 YUV frame application](../../demos/yuv_frame/README.md)
 
 ## Primary Interfaces
 
-- `YoloV5Pipeline`
-  Reusable application-level pipeline for RGB/BGR image input and packed I420 frame input.
-- `RppInferEngine`
-  OpenRT on RPP inference wrapper for ONNX model loading, engine creation, binding buffers, and execution.
-- `RppYoloPreprocessor`
-  RPP preprocessing module for letterbox resize, format conversion, and normalization.
-- `RppYoloPostprocessor`
-  RPP postprocessing module for YOLO output processing and compact detection output.
+- `YoloV5Pipeline`: composes one input H2D, RPP preprocessing, OpenRT inference, RPP postprocessing, and one compact result D2H.
+- `RppInferEngine`: loads ONNX, creates or restores the OpenRT engine, manages device bindings, and executes inference.
+- `RppYoloPreprocessor`: performs letterbox resize, format conversion, and normalization on RPP.
+- `RppExactYoloPostprocessor`: performs output normalization, DFL decoding when required, confidence reduction, NMS, and result compaction on RPP.
 
-Use the module README files for migration notes, input/output contracts, and API boundaries.
+Use the module guides for detailed input/output contracts and integration boundaries.
 
 ---
 
@@ -40,34 +33,27 @@ Use the module README files for migration notes, input/output contracts, and API
 
 # API 文档
 
-语言切换：点击 [English](#english) 或 [中文](#chinese) 跳转到对应语言章节。
+语言：[English](#english) | **中文**
 
-本页链接 RPP 加速 YOLOv5 应用中的主要可复用 API。
+本页提供 RPP 加速 YOLOv5 应用的可复用接口入口。
 
 ## 模块
 
-点击下方模块路径可跳转到对应说明：
-
-- [RPP 加速模块](../../rpp/README.md)：RPP 执行层说明。
-- [RPP 推理模块](../../rpp/inference/README.md)：OpenRT 推理 API 说明。
-- [RPP 前处理模块](../../rpp/preprocess/README.md)：前处理 API 说明。
-- [RPP 后处理模块](../../rpp/postprocess/README.md)：后处理 API 说明。
-- [YOLOv5 应用模块](../../src/yolov5/README.md)：pipeline API 说明。
-- [工具模块](../../src/utils/README.md)：公共工具说明。
-- [性能 trace 辅助模块](../../src/perf/README.md)：perf trace 说明。
-- [脚本使用](../../README.md#快速开始)：根 README 快速开始。
-- [RGB 图片应用](../../demos/rgb_image/README.md)：RGB 工作负载说明。
-- [I420 YUV 帧应用](../../demos/yuv_frame/README.md)：YUV 工作负载说明。
+- [RPP 加速层](../../rpp/README.md)
+- [OpenRT 推理](../../rpp/inference/README.md)
+- [RPP 前处理](../../rpp/preprocess/README.md)
+- [RPP 后处理](../../rpp/postprocess/README.md)
+- [YOLOv5 应用 pipeline](../../src/yolov5/README.md)
+- [公共工具](../../src/utils/README.md)
+- [性能追踪](../../src/perf/README.md)
+- [RGB 图片应用](../../demos/rgb_image/README.md)
+- [I420 YUV 帧应用](../../demos/yuv_frame/README.md)
 
 ## 主要接口
 
-- `YoloV5Pipeline`
-  面向 RGB/BGR 图片输入和 packed I420 帧输入的可复用应用层 pipeline。
-- `RppInferEngine`
-  基于 OpenRT on RPP 的 ONNX 模型加载、engine 创建、binding buffer 和执行封装。
-- `RppYoloPreprocessor`
-  用于 letterbox resize、格式转换和归一化的 RPP 前处理模块。
-- `RppYoloPostprocessor`
-  用于 YOLO 输出处理和 compact detection 输出的 RPP 后处理模块。
+- `YoloV5Pipeline`：组装一次输入 H2D、RPP 前处理、OpenRT 推理、RPP 后处理和一次紧凑结果 D2H。
+- `RppInferEngine`：负责 ONNX 加载、OpenRT engine 创建或恢复、device binding 管理和推理执行。
+- `RppYoloPreprocessor`：在 RPP 上执行 letterbox resize、格式转换和归一化。
+- `RppExactYoloPostprocessor`：在 RPP 上执行输出归一化、必要时的 DFL 解码、置信度规约、NMS 和结果压缩。
 
-迁移说明、输入输出约束和 API 边界请参考各模块 README。
+详细输入输出约束和集成边界请参考各模块说明。
