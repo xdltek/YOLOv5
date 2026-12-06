@@ -154,6 +154,7 @@ private:
     size_t input_sram_capacity_ = 0;
     void* model_input_sram_ = nullptr;
     size_t model_input_sram_capacity_ = 0;
+    int last_partition_mode_ = -1;
 
     rtStream_t run_stream_ = nullptr;
 };

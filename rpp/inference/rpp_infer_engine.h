@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
 
 /**
  * @brief Reusable RppRT inference wrapper that owns the model engine, bindings, and context.
@@ -23,6 +24,7 @@ public:
      */
     explicit RppInferEngine(const std::string& onnx_path)
         : onnx_model_path_(onnx_path) {}
+    ~RppInferEngine();
 
     /**
      * @brief Parse ONNX, build the RppRT engine, allocate bindings, and create execution context.
@@ -54,6 +56,10 @@ public:
      * @brief Return the model output tensor data type.
      */
     infer1::DataType getOutputDataType() const { return output_data_type_; }
+    /**
+     * @brief Return true when DFL regression and class logits use split planar bindings.
+     */
+    bool hasPlanarDflOutput() const { return output_is_planar_dfl_; }
 
     /**
      * @brief Return the device buffer bound to the model input tensor.
@@ -87,6 +93,10 @@ private:
 
     std::string input_name_;
     std::string output_name_;
+    std::vector<std::string> output_names_;
+    std::vector<std::size_t> output_bytes_;
+    void* combined_output_device_ = nullptr;
+    bool output_is_planar_dfl_ = false;
     infer1::Dims output_dimensions_;
     infer1::DataType input_data_type_ {infer1::DataType::kFLOAT};
     infer1::DataType output_data_type_ {infer1::DataType::kFLOAT};

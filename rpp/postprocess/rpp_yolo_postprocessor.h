@@ -21,6 +21,9 @@ struct RppYoloPostprocessConfig
     int max_output_boxes = 300;
     bool agnostic = false;
     bool has_box_confidence = true;
+    bool has_dfl_logits = false;
+    bool dfl_planar_output = false;
+    int dfl_bins = 16;
     bool output_is_fp32 = true;
     int input_width = 0;
     int input_height = 0;

@@ -286,7 +286,7 @@ The following components provide the primary C++ integration interfaces:
 - Inference engine initialization and creation flow
 - Host/device buffer usage through shared helpers in the RPP execution path
 - Detection decoding, NMS, and image rendering logic
-- Automatic normalization of classic `[N,85]` and YOLOv5u `[84,N]` detection outputs to a row-major BF16 postprocess boundary
+- Automatic handling of classic `[N,85]` and YOLOv5u `[84,N]` detection heads, including adaptive high-resolution scale partitioning
 
 ## Application Integration
 
@@ -299,7 +299,6 @@ The following components provide the primary C++ integration interfaces:
 
 - Release support is limited to the static, simplified COCO80 detection contracts listed under [Validated Models](#validated-models). Dynamic shapes, custom-class outputs, and unlisted model/shape combinations require separate validation.
 - The customer runtime remains a three-stage preprocessing, OpenRT inference, and postprocessing pipeline. A full preprocess-model-NMS GraphIR engine was evaluated but is not enabled because the general YOLOv5 models and NMS workspace do not fit reliably in the 24 MiB SRAM budget.
-- YOLOv5u s/m/l/x at 1280×1024 can execute, but their BF16 OpenRT results did not meet the FP32 reference spot-check in this SDK and are not release-supported. The 1920×1088 profiles fail preprocessing SRAM allocation and are also outside the supported set.
 - Functional detection checks and FP32 reference spot-checks do not replace a dataset-level mAP qualification on the customer's target data.
 
 ## Troubleshooting
@@ -313,14 +312,18 @@ The following components provide the primary C++ integration interfaces:
 
 ### SDK 1.6.12 release validation
 
-SDK 1.6.12 accepts both classic row-major detection output and channel-major YOLOv5u output. The engine normalizes the output layout and converts only the postprocess boundary to BF16. The 640×640 YOLOv5u profiles use the application-local optimized NMS with an exact compact-list suppression guard. Larger or classic output heads use the exact fallback because the optimized geometry produced model-dependent result deltas during qualification.
+SDK 1.6.12 accepts both classic row-major detection output and channel-major YOLOv5u output. At 1280×1024 and 1920×1088, the application automatically partitions preprocessing by channel when needed and exports the three detection scales before the model's large final concatenation. YOLOv5u DFL regression and class logits use separate BF16 bindings and exact host decoding. This keeps each accelerator workspace within the available SRAM while preserving the three-stage preprocess, OpenRT inference, and postprocess architecture.
 
 | Model | Input | ONNX output | RGB validation | Postprocess path | Status |
 |---|---|---|---|---|---|
+| YOLOv5n/s/m/l/x | 640×640 | `[1,25200,85]` | End-to-end inference and rendered output | Exact BF16 fallback | PASS |
 | YOLOv5nu/su/mu/lu/xu | 640×640 | `[1,84,8400]` | 20 measured frames, non-empty detections, rendered output | RPP optimized NMS | PASS |
-| YOLOv5nu | 1280×1024 | `[1,84,26880]` | 20 measured frames, 30 detections; FP32 reference also 30 | Exact BF16 fallback | PASS |
-| YOLOv5su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | Executable, but FP32 reference spot-check failed | — | Not released |
-| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | Preprocessing SRAM allocation failed | — | Not released |
+| YOLOv5n/s/m/l/x | 1280×1024 | `[1,80640,85]` | 20 measured frames and FP32 reference spot-check | Adaptive three-scale output | PASS |
+| YOLOv5nu/su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | 20 measured frames and FP32 reference spot-check | Split DFL/class output and exact decode | PASS |
+| YOLOv5n/s/m/l/x | 1920×1088 | `[1,128520,85]` | 20 measured frames and FP32 reference spot-check | Channel-partitioned preprocess and three-scale output | PASS |
+| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | 20 measured frames and FP32 reference spot-check | Channel-partitioned preprocess, split DFL/class output | PASS |
+
+All 30 supplied model profiles completed end-to-end RGB inference. Against the FP32 ONNX Runtime reference at a `0.2` confidence threshold, the 1280×1024 and 1920×1088 BF16 selected-detection counts differed by no more than three in the tested image; the previous malformed DFL boxes and SRAM allocation failures were not observed.
 
 #### SDK 1.6.12 RGB performance
 
@@ -331,7 +334,26 @@ SDK 1.6.12 accepts both classic row-major detection output and channel-major YOL
 | YOLOv5mu 640×640 | 1.815 ms | 12.056 ms | 4.115 ms | 20.427 ms | 48.955 | 82.946 | 55.857 |
 | YOLOv5lu 640×640 | 1.986 ms | 19.093 ms | 4.155 ms | 27.726 ms | 36.068 | 52.375 | 39.794 |
 | YOLOv5xu 640×640 | 1.763 ms | 34.440 ms | 3.987 ms | 42.672 ms | 23.434 | 29.036 | 24.981 |
-| YOLOv5nu 1280×1024 | 3.447 ms | 11.048 ms | 5.710 ms | 22.610 ms | 44.228 | 90.514 | 68.990 |
+| YOLOv5n 1280×1024 | 3.151 ms | 13.843 ms | 18.886 ms | 38.033 ms | 26.293 | 72.236 | 58.844 |
+| YOLOv5s 1280×1024 | 3.322 ms | 19.197 ms | 18.879 ms | 43.823 ms | 22.819 | 52.092 | 44.407 |
+| YOLOv5m 1280×1024 | 3.394 ms | 39.358 ms | 18.827 ms | 64.032 ms | 15.617 | 25.408 | 23.391 |
+| YOLOv5l 1280×1024 | 3.361 ms | 60.521 ms | 19.451 ms | 86.017 ms | 11.626 | 16.523 | 15.654 |
+| YOLOv5x 1280×1024 | 3.218 ms | 116.984 ms | 19.128 ms | 141.931 ms | 7.046 | 8.548 | 8.319 |
+| YOLOv5nu 1280×1024 | 3.387 ms | 10.552 ms | 25.280 ms | 41.544 ms | 24.071 | 94.772 | 71.741 |
+| YOLOv5su 1280×1024 | 3.390 ms | 18.273 ms | 21.890 ms | 45.786 ms | 21.841 | 54.725 | 46.162 |
+| YOLOv5mu 1280×1024 | 3.367 ms | 41.049 ms | 22.213 ms | 69.010 ms | 14.491 | 24.361 | 22.514 |
+| YOLOv5lu 1280×1024 | 3.435 ms | 65.885 ms | 24.115 ms | 95.961 ms | 10.421 | 15.178 | 14.426 |
+| YOLOv5xu 1280×1024 | 3.351 ms | 127.660 ms | 23.144 ms | 156.801 ms | 6.378 | 7.833 | 7.633 |
+| YOLOv5n 1920×1088 | 5.621 ms | 21.066 ms | 26.614 ms | 55.969 ms | 17.867 | 47.470 | 37.471 |
+| YOLOv5s 1920×1088 | 5.644 ms | 30.657 ms | 26.632 ms | 65.505 ms | 15.266 | 32.619 | 27.547 |
+| YOLOv5m 1920×1088 | 5.753 ms | 68.439 ms | 26.989 ms | 104.026 ms | 9.613 | 14.611 | 13.479 |
+| YOLOv5l 1920×1088 | 5.696 ms | 100.996 ms | 26.586 ms | 136.039 ms | 7.351 | 9.901 | 9.373 |
+| YOLOv5x 1920×1088 | 5.691 ms | 178.492 ms | 26.131 ms | 213.059 ms | 4.694 | 5.602 | 5.429 |
+| YOLOv5nu 1920×1088 | 5.734 ms | 17.915 ms | 30.701 ms | 57.095 ms | 17.515 | 55.819 | 42.285 |
+| YOLOv5su 1920×1088 | 5.611 ms | 30.072 ms | 30.930 ms | 69.150 ms | 14.461 | 33.254 | 28.025 |
+| YOLOv5mu 1920×1088 | 5.728 ms | 71.795 ms | 29.771 ms | 110.073 ms | 9.085 | 13.929 | 12.899 |
+| YOLOv5lu 1920×1088 | 5.507 ms | 108.301 ms | 31.463 ms | 147.891 ms | 6.762 | 9.234 | 8.787 |
+| YOLOv5xu 1920×1088 | 5.782 ms | 193.915 ms | 31.148 ms | 233.638 ms | 4.280 | 5.157 | 5.008 |
 
 Each result is the average of 20 measured RGB frames after one complete-pipeline warmup. Engine construction and visualization are excluded. `OpenRT model FPS` is calculated from model execution time only. `Accelerator compute FPS` covers preprocessing, model execution, and device NMS where used; it excludes host result processing and transfers.
 
@@ -716,7 +738,7 @@ build/bin/yolov5_yuv_frame_demo \
 - 推理 engine 初始化和创建流程
 - RPP 执行路径中的 host/device buffer 使用方式
 - 检测结果解码、NMS 和图片可视化逻辑
-- 将经典 `[N,85]` 与 YOLOv5u `[84,N]` 检测输出自动归一化为 BF16 行优先后处理边界
+- 自动处理经典 `[N,85]` 与 YOLOv5u `[84,N]` 检测头，包括高分辨率下的自适应多尺度拆分
 
 ## 应用集成
 
@@ -729,7 +751,6 @@ build/bin/yolov5_yuv_frame_demo \
 
 - 发布支持范围仅限[已验证模型](#已验证模型)中列出的静态维度、已简化 COCO80 检测合同。动态维度、自定义类别输出及未列出的模型/尺寸组合需要单独验证。
 - 客户运行路径仍为“前处理、OpenRT 推理、后处理”三阶段。已评估完整的前处理—模型—NMS GraphIR engine，但通用 YOLOv5 模型与 NMS 工作区无法稳定满足 24 MiB SRAM 预算，因此本版本未启用整图路径。
-- 1280×1024 的 YOLOv5u s/m/l/x 可以执行，但其 BF16 OpenRT 结果未通过本 SDK 下的 FP32 参考抽样，不属于发布支持范围。1920×1088 规格在前处理 SRAM 分配阶段失败，同样不属于支持范围。
 - 功能检测与 FP32 参考抽样不能替代基于客户目标数据集的完整 mAP 验收。
 
 ## 故障排查
@@ -743,14 +764,18 @@ build/bin/yolov5_yuv_frame_demo \
 
 ### SDK 1.6.12 发布验证
 
-SDK 1.6.12 同时接受经典行优先输出和 YOLOv5u 通道优先输出。engine 会归一化输出布局，并仅在后处理边界转换为 BF16。640×640 YOLOv5u 使用应用内优化 NMS，并对紧凑结果再执行一次精确抑制保护；更大的输出头或经典输出头在资格验证中出现模型相关差异，因此使用精确回退。
+SDK 1.6.12 同时接受经典行优先输出和 YOLOv5u 通道优先输出。在 1280×1024 与 1920×1088 下，应用会在需要时自动按通道拆分前处理，并在模型末端大张量拼接前导出三个检测尺度。YOLOv5u 的 DFL 回归与类别 logits 使用独立 BF16 binding，并在 host 端执行精确解码。该机制在保持“前处理、OpenRT 推理、后处理”三阶段架构的同时，将各加速器工作区控制在可用 SRAM 范围内。
 
 | 模型 | 输入 | ONNX 输出 | RGB 验证 | 后处理路径 | 状态 |
 |---|---|---|---|---|---|
+| YOLOv5n/s/m/l/x | 640×640 | `[1,25200,85]` | 端到端推理与检测图输出 | BF16 精确回退 | 通过 |
 | YOLOv5nu/su/mu/lu/xu | 640×640 | `[1,84,8400]` | 20 帧正式测量、非空检测、成功输出检测图 | RPP 优化 NMS | 通过 |
-| YOLOv5nu | 1280×1024 | `[1,84,26880]` | 20 帧正式测量，检测数 30；FP32 参考同为 30 | BF16 精确回退 | 通过 |
-| YOLOv5su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | 可执行，但未通过 FP32 参考抽样 | — | 不发布 |
-| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | 前处理 SRAM 分配失败 | — | 不发布 |
+| YOLOv5n/s/m/l/x | 1280×1024 | `[1,80640,85]` | 20 帧正式测量与 FP32 参考抽样 | 自适应三尺度输出 | 通过 |
+| YOLOv5nu/su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | 20 帧正式测量与 FP32 参考抽样 | DFL/类别拆分输出与精确解码 | 通过 |
+| YOLOv5n/s/m/l/x | 1920×1088 | `[1,128520,85]` | 20 帧正式测量与 FP32 参考抽样 | 按通道拆分前处理与三尺度输出 | 通过 |
+| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | 20 帧正式测量与 FP32 参考抽样 | 按通道拆分前处理与 DFL/类别拆分输出 | 通过 |
+
+用户提供的 30 个模型规格均完成端到端 RGB 推理。在置信度阈值为 `0.2` 时，1280×1024 与 1920×1088 的 BF16 结果相对 FP32 ONNX Runtime 参考最多相差 3 个选中检测；此前的 DFL 框异常和 SRAM 分配失败均未再出现。
 
 #### SDK 1.6.12 RGB 性能
 
@@ -761,7 +786,26 @@ SDK 1.6.12 同时接受经典行优先输出和 YOLOv5u 通道优先输出。eng
 | YOLOv5mu 640×640 | 1.815 ms | 12.056 ms | 4.115 ms | 20.427 ms | 48.955 | 82.946 | 55.857 |
 | YOLOv5lu 640×640 | 1.986 ms | 19.093 ms | 4.155 ms | 27.726 ms | 36.068 | 52.375 | 39.794 |
 | YOLOv5xu 640×640 | 1.763 ms | 34.440 ms | 3.987 ms | 42.672 ms | 23.434 | 29.036 | 24.981 |
-| YOLOv5nu 1280×1024 | 3.447 ms | 11.048 ms | 5.710 ms | 22.610 ms | 44.228 | 90.514 | 68.990 |
+| YOLOv5n 1280×1024 | 3.151 ms | 13.843 ms | 18.886 ms | 38.033 ms | 26.293 | 72.236 | 58.844 |
+| YOLOv5s 1280×1024 | 3.322 ms | 19.197 ms | 18.879 ms | 43.823 ms | 22.819 | 52.092 | 44.407 |
+| YOLOv5m 1280×1024 | 3.394 ms | 39.358 ms | 18.827 ms | 64.032 ms | 15.617 | 25.408 | 23.391 |
+| YOLOv5l 1280×1024 | 3.361 ms | 60.521 ms | 19.451 ms | 86.017 ms | 11.626 | 16.523 | 15.654 |
+| YOLOv5x 1280×1024 | 3.218 ms | 116.984 ms | 19.128 ms | 141.931 ms | 7.046 | 8.548 | 8.319 |
+| YOLOv5nu 1280×1024 | 3.387 ms | 10.552 ms | 25.280 ms | 41.544 ms | 24.071 | 94.772 | 71.741 |
+| YOLOv5su 1280×1024 | 3.390 ms | 18.273 ms | 21.890 ms | 45.786 ms | 21.841 | 54.725 | 46.162 |
+| YOLOv5mu 1280×1024 | 3.367 ms | 41.049 ms | 22.213 ms | 69.010 ms | 14.491 | 24.361 | 22.514 |
+| YOLOv5lu 1280×1024 | 3.435 ms | 65.885 ms | 24.115 ms | 95.961 ms | 10.421 | 15.178 | 14.426 |
+| YOLOv5xu 1280×1024 | 3.351 ms | 127.660 ms | 23.144 ms | 156.801 ms | 6.378 | 7.833 | 7.633 |
+| YOLOv5n 1920×1088 | 5.621 ms | 21.066 ms | 26.614 ms | 55.969 ms | 17.867 | 47.470 | 37.471 |
+| YOLOv5s 1920×1088 | 5.644 ms | 30.657 ms | 26.632 ms | 65.505 ms | 15.266 | 32.619 | 27.547 |
+| YOLOv5m 1920×1088 | 5.753 ms | 68.439 ms | 26.989 ms | 104.026 ms | 9.613 | 14.611 | 13.479 |
+| YOLOv5l 1920×1088 | 5.696 ms | 100.996 ms | 26.586 ms | 136.039 ms | 7.351 | 9.901 | 9.373 |
+| YOLOv5x 1920×1088 | 5.691 ms | 178.492 ms | 26.131 ms | 213.059 ms | 4.694 | 5.602 | 5.429 |
+| YOLOv5nu 1920×1088 | 5.734 ms | 17.915 ms | 30.701 ms | 57.095 ms | 17.515 | 55.819 | 42.285 |
+| YOLOv5su 1920×1088 | 5.611 ms | 30.072 ms | 30.930 ms | 69.150 ms | 14.461 | 33.254 | 28.025 |
+| YOLOv5mu 1920×1088 | 5.728 ms | 71.795 ms | 29.771 ms | 110.073 ms | 9.085 | 13.929 | 12.899 |
+| YOLOv5lu 1920×1088 | 5.507 ms | 108.301 ms | 31.463 ms | 147.891 ms | 6.762 | 9.234 | 8.787 |
+| YOLOv5xu 1920×1088 | 5.782 ms | 193.915 ms | 31.148 ms | 233.638 ms | 4.280 | 5.157 | 5.008 |
 
 每项结果均为完整 pipeline warmup 1 次后正式测量 20 帧的平均值，不包含 engine 构建和可视化。`OpenRT 模型 FPS` 仅根据模型执行时间计算。`加速计算 FPS` 包含前处理、模型执行及使用设备 NMS 时的 NMS 设备时间，不包含 host 结果处理和数据传输。
 

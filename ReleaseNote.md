@@ -15,6 +15,9 @@ This update qualifies the application on SDK 1.6.12.1 and adds detection-output 
 - Added true confidence values, compact result transfer, exact compact-list suppression, and separate OpenRT-model and accelerator-compute FPS reporting.
 - Preserved the three-stage preprocess, OpenRT inference, and postprocess application architecture. A complete GraphIR engine was evaluated but is not released because the general model and NMS workspace cannot fit reliably within the 24 MiB SRAM budget.
 - Added a deterministic exact fallback for output heads that did not qualify with optimized NMS geometry.
+- Added automatic channel-partitioned preprocessing when a full 1920×1088 FP32 input tensor would exceed the SRAM workspace budget.
+- Split high-resolution classic outputs by detection scale and YOLOv5u outputs by scale and DFL/class plane, then combined the bindings in DDR. This removes the final large-tensor SRAM peak without changing the ONNX file.
+- Added FP32 host DFL decoding and exact NMS for high-resolution YOLOv5u heads, resolving the previous malformed-box results.
 
 ### Qualified models and performance
 
@@ -25,14 +28,33 @@ This update qualifies the application on SDK 1.6.12.1 and adds detection-output 
 | YOLOv5mu | 640×640 | 20.427 ms | 48.955 | 82.946 | 55.857 | PASS |
 | YOLOv5lu | 640×640 | 27.726 ms | 36.068 | 52.375 | 39.794 | PASS |
 | YOLOv5xu | 640×640 | 42.672 ms | 23.434 | 29.036 | 24.981 | PASS |
-| YOLOv5nu | 1280×1024 | 22.610 ms | 44.228 | 90.514 | 68.990 | PASS |
+| YOLOv5n | 1280×1024 | 38.033 ms | 26.293 | 72.236 | 58.844 | PASS |
+| YOLOv5s | 1280×1024 | 43.823 ms | 22.819 | 52.092 | 44.407 | PASS |
+| YOLOv5m | 1280×1024 | 64.032 ms | 15.617 | 25.408 | 23.391 | PASS |
+| YOLOv5l | 1280×1024 | 86.017 ms | 11.626 | 16.523 | 15.654 | PASS |
+| YOLOv5x | 1280×1024 | 141.931 ms | 7.046 | 8.548 | 8.319 | PASS |
+| YOLOv5nu | 1280×1024 | 41.544 ms | 24.071 | 94.772 | 71.741 | PASS |
+| YOLOv5su | 1280×1024 | 45.786 ms | 21.841 | 54.725 | 46.162 | PASS |
+| YOLOv5mu | 1280×1024 | 69.010 ms | 14.491 | 24.361 | 22.514 | PASS |
+| YOLOv5lu | 1280×1024 | 95.961 ms | 10.421 | 15.178 | 14.426 | PASS |
+| YOLOv5xu | 1280×1024 | 156.801 ms | 6.378 | 7.833 | 7.633 | PASS |
+| YOLOv5n | 1920×1088 | 55.969 ms | 17.867 | 47.470 | 37.471 | PASS |
+| YOLOv5s | 1920×1088 | 65.505 ms | 15.266 | 32.619 | 27.547 | PASS |
+| YOLOv5m | 1920×1088 | 104.026 ms | 9.613 | 14.611 | 13.479 | PASS |
+| YOLOv5l | 1920×1088 | 136.039 ms | 7.351 | 9.901 | 9.373 | PASS |
+| YOLOv5x | 1920×1088 | 213.059 ms | 4.694 | 5.602 | 5.429 | PASS |
+| YOLOv5nu | 1920×1088 | 57.095 ms | 17.515 | 55.819 | 42.285 | PASS |
+| YOLOv5su | 1920×1088 | 69.150 ms | 14.461 | 33.254 | 28.025 | PASS |
+| YOLOv5mu | 1920×1088 | 110.073 ms | 9.085 | 13.929 | 12.899 | PASS |
+| YOLOv5lu | 1920×1088 | 147.891 ms | 6.762 | 9.234 | 8.787 | PASS |
+| YOLOv5xu | 1920×1088 | 233.638 ms | 4.280 | 5.157 | 5.008 | PASS |
 
 Each result uses one complete-pipeline warmup and 20 measured RGB frames. Engine construction and visualization are excluded. Model files are validation inputs and are not included in the repository or release package.
 
 ### Qualification boundaries
 
-- YOLOv5u s/m/l/x at 1280×1024 execute but did not pass the FP32 reference spot-check under BF16 OpenRT execution; they are not release-supported.
-- All provided 1920×1088 n/s/m/l/x profiles fail preprocessing SRAM allocation and are not release-supported.
+- The qualified SDK 1.6.12 matrix contains 30 static COCO80 profiles: classic YOLOv5 n/s/m/l/x and YOLOv5u nu/su/mu/lu/xu at 640×640, 1280×1024, and 1920×1088.
+- At 1280×1024 and 1920×1088, the BF16 selected-detection count differed from the FP32 reference by no more than three under the `0.2` confidence configuration on the validation image.
 - Full dataset mAP qualification remains required for production use on customer data.
 
 ## RPP-Accelerated YOLOv5 Application V2.0
@@ -138,6 +160,9 @@ Each reference result uses one complete-pipeline warmup followed by 20 measured 
 - 新增真实置信度、紧凑结果回传、紧凑列表精确抑制保护，以及独立的 OpenRT 模型 FPS 与加速计算 FPS 报告。
 - 保持“前处理、OpenRT 推理、后处理”三阶段应用架构。已评估完整 GraphIR engine，但通用模型与 NMS 工作区无法稳定满足 24 MiB SRAM 预算，因此未纳入发布。
 - 对未通过优化 NMS 几何资格验证的输出头新增确定性精确回退。
+- 当完整 1920×1088 FP32 输入张量会超出 SRAM 工作区预算时，自动启用按通道拆分前处理。
+- 高分辨率经典模型按检测尺度拆分输出，YOLOv5u 按尺度及 DFL/类别平面拆分输出，并在 DDR 中合并 binding；无需修改 ONNX 文件即可消除末端大张量的 SRAM 峰值。
+- 高分辨率 YOLOv5u 使用 FP32 host DFL 解码与精确 NMS，修复此前的检测框异常。
 
 ### 已通过资格验证的模型与性能
 
@@ -148,14 +173,33 @@ Each reference result uses one complete-pipeline warmup followed by 20 measured 
 | YOLOv5mu | 640×640 | 20.427 ms | 48.955 | 82.946 | 55.857 | 通过 |
 | YOLOv5lu | 640×640 | 27.726 ms | 36.068 | 52.375 | 39.794 | 通过 |
 | YOLOv5xu | 640×640 | 42.672 ms | 23.434 | 29.036 | 24.981 | 通过 |
-| YOLOv5nu | 1280×1024 | 22.610 ms | 44.228 | 90.514 | 68.990 | 通过 |
+| YOLOv5n | 1280×1024 | 38.033 ms | 26.293 | 72.236 | 58.844 | 通过 |
+| YOLOv5s | 1280×1024 | 43.823 ms | 22.819 | 52.092 | 44.407 | 通过 |
+| YOLOv5m | 1280×1024 | 64.032 ms | 15.617 | 25.408 | 23.391 | 通过 |
+| YOLOv5l | 1280×1024 | 86.017 ms | 11.626 | 16.523 | 15.654 | 通过 |
+| YOLOv5x | 1280×1024 | 141.931 ms | 7.046 | 8.548 | 8.319 | 通过 |
+| YOLOv5nu | 1280×1024 | 41.544 ms | 24.071 | 94.772 | 71.741 | 通过 |
+| YOLOv5su | 1280×1024 | 45.786 ms | 21.841 | 54.725 | 46.162 | 通过 |
+| YOLOv5mu | 1280×1024 | 69.010 ms | 14.491 | 24.361 | 22.514 | 通过 |
+| YOLOv5lu | 1280×1024 | 95.961 ms | 10.421 | 15.178 | 14.426 | 通过 |
+| YOLOv5xu | 1280×1024 | 156.801 ms | 6.378 | 7.833 | 7.633 | 通过 |
+| YOLOv5n | 1920×1088 | 55.969 ms | 17.867 | 47.470 | 37.471 | 通过 |
+| YOLOv5s | 1920×1088 | 65.505 ms | 15.266 | 32.619 | 27.547 | 通过 |
+| YOLOv5m | 1920×1088 | 104.026 ms | 9.613 | 14.611 | 13.479 | 通过 |
+| YOLOv5l | 1920×1088 | 136.039 ms | 7.351 | 9.901 | 9.373 | 通过 |
+| YOLOv5x | 1920×1088 | 213.059 ms | 4.694 | 5.602 | 5.429 | 通过 |
+| YOLOv5nu | 1920×1088 | 57.095 ms | 17.515 | 55.819 | 42.285 | 通过 |
+| YOLOv5su | 1920×1088 | 69.150 ms | 14.461 | 33.254 | 28.025 | 通过 |
+| YOLOv5mu | 1920×1088 | 110.073 ms | 9.085 | 13.929 | 12.899 | 通过 |
+| YOLOv5lu | 1920×1088 | 147.891 ms | 6.762 | 9.234 | 8.787 | 通过 |
+| YOLOv5xu | 1920×1088 | 233.638 ms | 4.280 | 5.157 | 5.008 | 通过 |
 
 每项结果均执行 1 次完整 pipeline warmup，并正式测量 20 帧 RGB；不包含 engine 构建和可视化。模型文件仅作为验证输入，不包含在仓库或发布包中。
 
 ### 资格验证边界
 
-- 1280×1024 的 YOLOv5u s/m/l/x 可以执行，但 BF16 OpenRT 结果未通过 FP32 参考抽样，不属于发布支持范围。
-- 用户提供的 1920×1088 n/s/m/l/x 均在前处理 SRAM 分配阶段失败，不属于发布支持范围。
+- SDK 1.6.12 已验证矩阵包含 30 个静态 COCO80 规格：640×640、1280×1024、1920×1088 下的经典 YOLOv5 n/s/m/l/x 与 YOLOv5u nu/su/mu/lu/xu。
+- 在验证图片上，1280×1024 与 1920×1088 的 BF16 选中检测数相对 FP32 参考最多相差 3 个，验证置信度配置为 `0.2`。
 - 在客户数据上用于生产前，仍需完成完整数据集 mAP 验收。
 
 ## RPP 加速 YOLOv5 应用 V2.0

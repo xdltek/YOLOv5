@@ -12,6 +12,7 @@
 namespace
 {
 using ProfileClock = std::chrono::high_resolution_clock;
+constexpr size_t kSafeSramBudgetBytes = 22U * 1024U * 1024U;
 
 /**
  * @brief Check whether a preprocessing format is part of the YUV family.
@@ -171,10 +172,20 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
 
     // Allocate SRAM workspace once and reuse it across independent preprocessing calls.
     size_t input_bytes = rpp_preprocess_input_bytes(input.format, input.width, input.height);
-    size_t model_input_bytes = static_cast<size_t>(model_width_) *
-                               static_cast<size_t>(model_height_) *
-                               3U *
-                               sizeof(float);
+    const size_t model_plane_bytes = static_cast<size_t>(model_width_) *
+                                     static_cast<size_t>(model_height_) *
+                                     sizeof(float);
+    const size_t model_input_bytes = model_plane_bytes * 3U;
+    const bool partition_by_channel =
+        input_bytes + model_input_bytes > kSafeSramBudgetBytes;
+    const size_t output_workspace_bytes = partition_by_channel
+        ? model_plane_bytes : model_input_bytes;
+    if (input_bytes + output_workspace_bytes > kSafeSramBudgetBytes) {
+        std::cerr << "Preprocessing cannot fit the source and one output plane in the "
+                     "22 MiB SRAM safety budget."
+                  << std::endl;
+        return false;
+    }
     if (!ensureSramBuffer(&input_sram_, &input_sram_capacity_, input_bytes)) {
         return false;
     }
@@ -182,8 +193,18 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
     // Save letterbox metadata so postprocessing can map boxes back to the original source size.
     letterbox = make_letterbox_info(input.width, input.height, model_width_, model_height_);
 
-    if (!ensureSramBuffer(&model_input_sram_, &model_input_sram_capacity_, model_input_bytes)) {
+    if (!ensureSramBuffer(&model_input_sram_, &model_input_sram_capacity_,
+                          output_workspace_bytes)) {
         return false;
+    }
+    const int current_partition_mode = partition_by_channel ? 1 : 0;
+    if (last_partition_mode_ != current_partition_mode) {
+        std::cout << "[PREPROC ] SRAM plan: "
+                  << (partition_by_channel ? "channel-partitioned" : "full-tensor")
+                  << ", source=" << input_bytes
+                  << " bytes, output workspace=" << output_workspace_bytes
+                  << " bytes" << std::endl;
+        last_partition_mode_ = current_partition_mode;
     }
     if (profile != nullptr) {
         profile->model_input_clear_ms = 0.0;
@@ -201,33 +222,52 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
         return false;
     }
 
-    if (input.format == PreprocessInputFormat::YUV_I420) {
-        launch_letterbox_resize_norm_i420_to_nchw_f32(run_stream, input_sram_,
-            input.width, input.height, static_cast<float*>(model_input_sram_),
-            model_width_, model_height_, letterbox.resized_width, letterbox.resized_height,
-            letterbox.scale, letterbox.pad_x, letterbox.pad_y);
-    }
-    else if (input.format == PreprocessInputFormat::RGB_CHW) {
-        launch_letterbox_resize_norm_chw_u8_to_nchw_f32(run_stream, input_sram_,
-            input.width, input.height, static_cast<float*>(model_input_sram_),
-            model_width_, model_height_, letterbox.resized_width, letterbox.resized_height,
-            letterbox.scale, letterbox.pad_x, letterbox.pad_y);
+    const auto launch_channel = [&](int output_channel) {
+        if (input.format == PreprocessInputFormat::YUV_I420) {
+            launch_letterbox_resize_norm_i420_to_nchw_f32(
+                run_stream, input_sram_, input.width, input.height,
+                static_cast<float*>(model_input_sram_), model_width_, model_height_,
+                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
+                letterbox.pad_x, letterbox.pad_y, output_channel);
+        }
+        else if (input.format == PreprocessInputFormat::RGB_CHW) {
+            launch_letterbox_resize_norm_chw_u8_to_nchw_f32(
+                run_stream, input_sram_, input.width, input.height,
+                static_cast<float*>(model_input_sram_), model_width_, model_height_,
+                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
+                letterbox.pad_x, letterbox.pad_y, output_channel);
+        }
+        else {
+            launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(
+                run_stream, input_sram_, input.width, input.height,
+                input.format == PreprocessInputFormat::BGR_HWC,
+                static_cast<float*>(model_input_sram_), model_width_, model_height_,
+                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
+                letterbox.pad_x, letterbox.pad_y, output_channel);
+        }
+    };
+
+    if (partition_by_channel) {
+        for (int channel = 0; channel < 3; ++channel) {
+            launch_channel(channel);
+            auto* destination = static_cast<unsigned char*>(model_input_device) +
+                                static_cast<size_t>(channel) * model_plane_bytes;
+            if (!check_rt(rtGetLastError(), "RPP partitioned preprocessing kernel launch") ||
+                !check_rt(rtMemcpyAsync(destination, model_input_sram_, model_plane_bytes,
+                                        rtMemcpySramToDevice, run_stream),
+                          "rtMemcpyAsync preprocess plane SRAM to model input")) {
+                return false;
+            }
+        }
     }
     else {
-        launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(run_stream, input_sram_,
-            input.width, input.height, input.format == PreprocessInputFormat::BGR_HWC,
-            static_cast<float*>(model_input_sram_), model_width_, model_height_,
-            letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-            letterbox.pad_x, letterbox.pad_y);
-    }
-    if (!check_rt(rtGetLastError(), "RPP preprocessing kernel launch") ||
-        !check_rt(rtMemcpyAsync(model_input_device,
-                               model_input_sram_,
-                               model_input_bytes,
-                               rtMemcpySramToDevice,
-                               run_stream),
-                  "rtMemcpyAsync preprocess SRAM to model input")) {
-        return false;
+        launch_channel(-1);
+        if (!check_rt(rtGetLastError(), "RPP preprocessing kernel launch") ||
+            !check_rt(rtMemcpyAsync(model_input_device, model_input_sram_, model_input_bytes,
+                                    rtMemcpySramToDevice, run_stream),
+                      "rtMemcpyAsync preprocess SRAM to model input")) {
+            return false;
+        }
     }
     if (!check_rt(rtStreamSynchronize(run_stream), "rtStreamSynchronize preprocess")) {
         return false;

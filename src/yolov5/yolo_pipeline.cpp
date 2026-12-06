@@ -36,8 +36,9 @@ bool YoloV5Pipeline::init(const YoloV5PipelineOptions& options,
     infer_engine_ = std::make_unique<RppInferEngine>(options.model_path);
     if (!infer_engine_->init() ||
         infer_engine_->getInputDataType() != infer1::DataType::kFLOAT ||
-        infer_engine_->getOutputDataType() != infer1::DataType::kBF) {
-        std::cerr << "The SDK 1.6.12 path requires FP32 model input and normalized BF16 output.\n";
+        (infer_engine_->getOutputDataType() != infer1::DataType::kBF &&
+         infer_engine_->getOutputDataType() != infer1::DataType::kFLOAT)) {
+        std::cerr << "The SDK 1.6.12 path requires FP32 model input and a normalized FP32/BF16 output.\n";
         return false;
     }
     config_.input_width = infer_engine_->getInputWidth();
@@ -46,8 +47,11 @@ bool YoloV5Pipeline::init(const YoloV5PipelineOptions& options,
     if (dims.nbDims != 2 || dims.d[0] <= 0 || dims.d[1] <= 0) return false;
     config_.output_rows = dims.d[0];
     config_.output_dimensions = dims.d[1];
-    const bool has_objectness = config_.output_dimensions == class_count_ + 5;
-    if (!has_objectness && config_.output_dimensions != class_count_ + 4) {
+    const bool has_dfl_logits = config_.output_dimensions == class_count_ + 64;
+    const bool has_objectness = !has_dfl_logits &&
+                                config_.output_dimensions == class_count_ + 5;
+    if (!has_dfl_logits && !has_objectness &&
+        config_.output_dimensions != class_count_ + 4) {
         std::cerr << "Unsupported detection output width: "
                   << config_.output_dimensions << '\n';
         return false;
@@ -62,7 +66,10 @@ bool YoloV5Pipeline::init(const YoloV5PipelineOptions& options,
     post.max_output_boxes = 300;
     post.agnostic = true;
     post.has_box_confidence = has_objectness;
-    post.output_is_fp32 = false;
+    post.has_dfl_logits = has_dfl_logits;
+    post.dfl_planar_output = infer_engine_->hasPlanarDflOutput();
+    post.output_is_fp32 =
+        infer_engine_->getOutputDataType() == infer1::DataType::kFLOAT;
     post.input_width = config_.input_width;
     post.input_height = config_.input_height;
     post.geometry_policy = rpp_nms_opt::NmsGeometryPolicy::Accuracy;
@@ -141,8 +148,8 @@ bool YoloV5Pipeline::runInput(const void* data, size_t bytes,
     RppPreprocessProfile preprocess;
     if (!preprocessor_->run(input, infer_engine_->getInputDeviceBuffer(),
                             letterbox, nullptr, &preprocess)) {
-        std::cerr << "RPP preprocessing failed.\n";
-        return false;
+            std::cerr << "RPP preprocessing failed.\n";
+            return false;
     }
     // Preprocess and optimized NMS share the same physical SRAM pool. The model
     // binding is already in DDR, so release temporary preprocessing SRAM now.
