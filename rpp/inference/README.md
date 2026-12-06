@@ -4,7 +4,7 @@
 
 Language switch: click [English](#english) or [中文](#chinese) to jump to the corresponding section.
 
-This module wraps OpenRT on RPP inference for the validated COCO80 YOLOv5 P5 and classic P6 n/s/m/l/x detection models at static 640×640 and 1280×1024 input shapes.
+This module wraps OpenRT on RPP inference for the validated classic YOLOv5 n/s/m/l/x and YOLOv5u nu/su/mu/lu/xu COCO80 detection profiles at static 640×640, 1280×1024, and 1920×1088 input shapes.
 
 ## Responsibilities
 
@@ -29,7 +29,7 @@ This module wraps OpenRT on RPP inference for the validated COCO80 YOLOv5 P5 and
 
 - Input: supported static, simplified YOLOv5 ONNX model path.
 - Input binding: FP32 model input tensor.
-- Output binding: FP32 YOLOv5 output tensor.
+- Output binding: normalized BF16 detection rows. High-resolution profiles can expose multiple scale or DFL/class bindings that are combined in DDR for postprocessing.
 
 ## Reuse Notes
 
@@ -45,7 +45,7 @@ The cache is stored under `<model-directory>/.engine_cache/`. Its key includes O
 
 语言切换：点击 [English](#english) 或 [中文](#chinese) 跳转到对应语言章节。
 
-本模块封装已验证的 COCO80 YOLOv5 P5 和经典 P6 n/s/m/l/x 检测模型在 OpenRT on RPP 上的推理流程，支持静态 640×640 和 1280×1024 输入 shape。
+本模块封装已验证的经典 YOLOv5 n/s/m/l/x 与 YOLOv5u nu/su/mu/lu/xu COCO80 检测模型在 OpenRT on RPP 上的推理流程，支持静态 640×640、1280×1024 和 1920×1088 输入尺寸。
 
 ## 模块职责
 
@@ -70,7 +70,7 @@ The cache is stored under `<model-directory>/.engine_cache/`. Its key includes O
 
 - 输入：受支持的静态维度、已简化 YOLOv5 ONNX 模型路径。
 - 输入 binding：FP32 模型输入 tensor。
-- 输出 binding：FP32 YOLOv5 输出 tensor。
+- 输出 binding：归一化后的 BF16 检测行。高分辨率规格可使用多个尺度或 DFL/类别 binding，并在 DDR 中合并后交给后处理。
 
 ## 复用说明
 

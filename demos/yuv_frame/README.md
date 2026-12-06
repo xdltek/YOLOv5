@@ -8,7 +8,7 @@ This application runs one I420 YUV frame through the reusable YOLOv5 RPP pipelin
 
 ## Application Scope
 
-- Load a validated COCO80 YOLOv5 P5 or classic P6 n/s/m/l/x ONNX model.
+- Load a validated classic YOLOv5 n/s/m/l/x or YOLOv5u nu/su/mu/lu/xu COCO80 ONNX model at a published input shape.
 - Read one I420 frame from a raw `.yuv` file.
 - Use RPP preprocessing to convert and letterbox the YUV input for YOLOv5.
 - Run one explicit warmup pass.
@@ -109,25 +109,27 @@ Draw boxes and save rendered image
 
 ## Output
 
-The application prints model and input paths first, then a timing summary:
+The application prints progress and a highlighted performance report:
 
 ```text
-Model path: /path/to/yolov5s.onnx
-Inference YUV path: ../assets/test_0.yuv
+PERFORMANCE HIGHLIGHTS
+End-to-end FPS           : <fps>
+OpenRT model FPS         : <fps>
+Accelerator compute FPS : <fps>
 
-Summary:
-Loop count: <loop>
-Loop time: average per measured loop after warmup
-Input H2D: <ms> ms, <bytes> bytes, <KiB> KiB
-Preprocess: <ms> ms
-Inference: <ms> ms
-Postprocess: <ms> ms
-Output D2H: <ms> ms, <bytes> bytes, <KiB> KiB
-All time end to end: <ms> ms (preprocess+inference+postprocess)
-End-to-end FPS: <fps>
-OpenRT model FPS: <fps>
-Accelerator compute FPS: <fps>
-Output path: ../output/output_yuv.jpg
+MEASUREMENT DETAILS
+End-to-end latency       : <ms> ms / frame
+Measured frames          : <loop> (+ 1 warmup)
+Detections (last frame)  : <count>
+
+PIPELINE BREAKDOWN (average per frame)
+Input H2D transfer       : <ms> ms (<KiB> KiB)
+Preprocess               : <ms> ms
+OpenRT model             : <ms> ms
+Postprocess total        : <ms> ms
+Output D2H transfer      : <ms> ms (<KiB> KiB)
+Host result processing   : <ms> ms
+Visualization            : <output path>
 ```
 
 `End-to-end FPS` is calculated from the complete measured pipeline. `OpenRT model FPS` contains model execution only. `Accelerator compute FPS` covers preprocessing, model execution, and device NMS where applicable. All three are emphasized at the top of the report; transfer and host result processing remain separate fields.
@@ -157,7 +159,7 @@ Use this workload when the integrating application receives raw I420 frames. The
 
 ## 应用范围
 
-- 加载本版本验证的 COCO80 YOLOv5 P5 或经典 P6 n/s/m/l/x ONNX 模型。
+- 加载根 README 已发布输入尺寸下、通过验证的经典 YOLOv5 n/s/m/l/x 或 YOLOv5u nu/su/mu/lu/xu COCO80 ONNX 模型。
 - 从原始 `.yuv` 文件读取一帧 I420 数据。
 - 使用 RPP 前处理完成 YUV 输入转换和 YOLOv5 letterbox。
 - 显式执行一次完整 warmup。
@@ -258,25 +260,27 @@ Warmup：完整执行一次 pipeline
 
 ## 输出
 
-应用会优先打印模型路径和输入路径，然后打印汇总耗时：
+应用会打印运行进度和突出显示的性能报告：
 
 ```text
-Model path: /path/to/yolov5s.onnx
-Inference YUV path: ../assets/test_0.yuv
+PERFORMANCE HIGHLIGHTS
+End-to-end FPS           : <fps>
+OpenRT model FPS         : <fps>
+Accelerator compute FPS : <fps>
 
-Summary:
-Loop count: <loop>
-Loop time: average per measured loop after warmup
-Input H2D: <ms> ms, <bytes> bytes, <KiB> KiB
-Preprocess: <ms> ms
-Inference: <ms> ms
-Postprocess: <ms> ms
-Output D2H: <ms> ms, <bytes> bytes, <KiB> KiB
-All time end to end: <ms> ms (preprocess+inference+postprocess)
-End-to-end FPS: <fps>
-OpenRT model FPS: <fps>
-Accelerator compute FPS: <fps>
-Output path: ../output/output_yuv.jpg
+MEASUREMENT DETAILS
+End-to-end latency       : <ms> ms / frame
+Measured frames          : <loop> (+ 1 warmup)
+Detections (last frame)  : <count>
+
+PIPELINE BREAKDOWN (average per frame)
+Input H2D transfer       : <ms> ms (<KiB> KiB)
+Preprocess               : <ms> ms
+OpenRT model             : <ms> ms
+Postprocess total        : <ms> ms
+Output D2H transfer      : <ms> ms (<KiB> KiB)
+Host result processing   : <ms> ms
+Visualization            : <输出路径>
 ```
 
 `End-to-end FPS` 根据完整测量 pipeline 计算；`OpenRT model FPS` 仅包含模型执行；`Accelerator compute FPS` 包含前处理、模型执行以及适用时的设备 NMS。三项指标会在报告顶部重点展示，传输和 host 结果处理保持独立打印。

@@ -8,8 +8,10 @@
 .vscode/
 
 # Build directories and generated outputs
-build/
+build*/
 cmake-build-*/
+data/
+docs/reports/
 internal_docs/
 out/
 report/
@@ -61,6 +63,8 @@ weights/*
 *.onnx
 *.engine
 *.rpp
+.engine_cache/
+*.tmp
 
 # Generated images, except checked-in sample assets
 *.jpg

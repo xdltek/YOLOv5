@@ -22,7 +22,6 @@ This module prepares YOLOv5 model input tensors on RPP.
 - `RGB_CHW`
 - `YUV_I420`
 The current applications use `BGR_HWC` for RGB image input and `YUV_I420` for raw frame input.
-`NV12` and `NV21` are reserved enum values and are rejected until format-specific kernels are provided.
 
 ## Main API
 
@@ -65,7 +64,6 @@ Use this module when the model exposes a static FP32 NCHW input and expects YOLO
 - `RGB_CHW`
 - `YUV_I420`
 当前应用使用 `BGR_HWC` 处理 RGB 图片输入，使用 `YUV_I420` 处理原始帧输入。
-`NV12` 和 `NV21` 目前仅为预留枚举值，在提供对应 kernel 前会被明确拒绝。
 
 ## 主要 API
 

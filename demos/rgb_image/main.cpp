@@ -65,7 +65,7 @@ YoloV5StageTimes average_times(const YoloV5StageTimes& total, int count)
 int main(int argc, char** argv)
 {
     // Step 1: declare the command-line contract for this application.
-    argparse::ArgumentParser program("YOLOv5 RGB image application", "2.0", argparse::default_arguments::help);
+    argparse::ArgumentParser program("YOLOv5 RGB image application", "1.6.12", argparse::default_arguments::help);
 
     program.add_argument("-m", "--model")
             .required()

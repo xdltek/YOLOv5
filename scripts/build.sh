@@ -58,7 +58,8 @@ clean_build_outputs() {
            "${build_dir}/assets" \
            "${build_dir}/output" \
            "${build_dir}/trace" \
-           "${build_dir}/logs"
+           "${build_dir}/logs" \
+           "${build_dir}/rpp_nms_opt"
 }
 
 ensure_compatible_build_dir() {

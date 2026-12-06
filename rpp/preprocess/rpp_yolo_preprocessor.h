@@ -16,8 +16,6 @@ enum class PreprocessInputFormat
     RGB_HWC,
     BGR_HWC,
     RGB_CHW,
-    NV12,
-    NV21,
 };
 
 /**

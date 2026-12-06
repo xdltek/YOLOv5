@@ -83,7 +83,7 @@ bool YoloV5Pipeline::init(const YoloV5PipelineOptions& options,
         if (!exact_postprocessor_->init(post)) return false;
     }
     initialized_ = true;
-    std::cout << "[PIPELINE] SDK 1.6.12 BF16 model output and validated NMS are ready\n";
+    std::cout << "[READY   ] Model output and validated postprocessing are configured\n";
     return true;
 }
 

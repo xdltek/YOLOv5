@@ -23,6 +23,11 @@ This update qualifies the application on SDK 1.6.12.1 and adds detection-output 
 
 | Model | Input | End-to-end latency | End-to-end FPS | OpenRT model FPS | Accelerator compute FPS | Status |
 |---|---|---:|---:|---:|---:|---|
+| YOLOv5n | 640×640 | 12.166 ms | 82.196 | 323.389 | 212.278 | PASS |
+| YOLOv5s | 640×640 | 14.703 ms | 68.011 | 230.783 | 163.389 | PASS |
+| YOLOv5m | 640×640 | 21.422 ms | 46.682 | 94.311 | 80.506 | PASS |
+| YOLOv5l | 640×640 | 26.598 ms | 37.597 | 59.950 | 54.795 | PASS |
+| YOLOv5x | 640×640 | 41.097 ms | 24.333 | 32.648 | 30.938 | PASS |
 | YOLOv5nu | 640×640 | 10.270 ms | 97.370 | 290.782 | 124.416 | PASS |
 | YOLOv5su | 640×640 | 11.938 ms | 83.763 | 201.450 | 103.928 | PASS |
 | YOLOv5mu | 640×640 | 20.427 ms | 48.955 | 82.946 | 55.857 | PASS |
@@ -53,7 +58,7 @@ Each result uses one complete-pipeline warmup and 20 measured RGB frames. Engine
 
 ### Qualification boundaries
 
-- The qualified SDK 1.6.12 matrix contains 30 static COCO80 profiles: classic YOLOv5 n/s/m/l/x and YOLOv5u nu/su/mu/lu/xu at 640×640, 1280×1024, and 1920×1088.
+- The qualified SDK 1.6.12.1 matrix contains 30 static COCO80 profiles: classic YOLOv5 n/s/m/l/x and YOLOv5u nu/su/mu/lu/xu at 640×640, 1280×1024, and 1920×1088.
 - At 1280×1024 and 1920×1088, the BF16 selected-detection count differed from the FP32 reference by no more than three under the `0.2` confidence configuration on the validation image.
 - Full dataset mAP qualification remains required for production use on customer data.
 
@@ -168,6 +173,11 @@ Each reference result uses one complete-pipeline warmup followed by 20 measured 
 
 | 模型 | 输入 | 端到端延迟 | 端到端 FPS | OpenRT 模型 FPS | 加速计算 FPS | 状态 |
 |---|---|---:|---:|---:|---:|---|
+| YOLOv5n | 640×640 | 12.166 ms | 82.196 | 323.389 | 212.278 | 通过 |
+| YOLOv5s | 640×640 | 14.703 ms | 68.011 | 230.783 | 163.389 | 通过 |
+| YOLOv5m | 640×640 | 21.422 ms | 46.682 | 94.311 | 80.506 | 通过 |
+| YOLOv5l | 640×640 | 26.598 ms | 37.597 | 59.950 | 54.795 | 通过 |
+| YOLOv5x | 640×640 | 41.097 ms | 24.333 | 32.648 | 30.938 | 通过 |
 | YOLOv5nu | 640×640 | 10.270 ms | 97.370 | 290.782 | 124.416 | 通过 |
 | YOLOv5su | 640×640 | 11.938 ms | 83.763 | 201.450 | 103.928 | 通过 |
 | YOLOv5mu | 640×640 | 20.427 ms | 48.955 | 82.946 | 55.857 | 通过 |
@@ -198,7 +208,7 @@ Each reference result uses one complete-pipeline warmup followed by 20 measured 
 
 ### 资格验证边界
 
-- SDK 1.6.12 已验证矩阵包含 30 个静态 COCO80 规格：640×640、1280×1024、1920×1088 下的经典 YOLOv5 n/s/m/l/x 与 YOLOv5u nu/su/mu/lu/xu。
+- SDK 1.6.12.1 已验证矩阵包含 30 个静态 COCO80 规格：640×640、1280×1024、1920×1088 下的经典 YOLOv5 n/s/m/l/x 与 YOLOv5u nu/su/mu/lu/xu。
 - 在验证图片上，1280×1024 与 1920×1088 的 BF16 选中检测数相对 FP32 参考最多相差 3 个，验证置信度配置为 `0.2`。
 - 在客户数据上用于生产前，仍需完成完整数据集 mAP 验收。
 

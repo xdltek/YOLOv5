@@ -110,7 +110,7 @@ inline void print_summary(const YoloV5StageTimes& times,
               << "  NMS device               : "
               << nms_device_ms << " ms\n"
               << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB)\n"
-              << "  Host result processing    : " << times.host_parse_ms << " ms\n"
+              << "  Host result processing   : " << times.host_parse_ms << " ms\n"
               << "  Logical result payload   : " << logical_output_kib << " KiB\n"
               << color(kBold) << "\n  RESULT\n" << color(kReset)
               << "  Visualization            : " << output_path << "\n"

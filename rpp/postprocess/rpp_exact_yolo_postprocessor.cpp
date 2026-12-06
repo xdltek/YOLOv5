@@ -198,9 +198,11 @@ bool RppExactYoloPostprocessor::init(const RppYoloPostprocessConfig& config)
         return false;
     }
     initialized_ = true;
-    std::cout << "Using exact NMS fallback: model_N=" << config_.output_rows
-              << " input=" << (config_.output_is_fp32 ? "fp32" : "bf16")
-              << " transfer=" << rows_bytes_ << " bytes\n";
+    std::cout << "[POST    ] Exact host postprocess ready: rows="
+              << config_.output_rows
+              << ", model output="
+              << (config_.output_is_fp32 ? "FP32" : "BF16")
+              << ", D2H=" << rows_bytes_ << " bytes\n";
     return true;
 }
 

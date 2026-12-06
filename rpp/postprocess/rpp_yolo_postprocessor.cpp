@@ -181,17 +181,12 @@ bool RppYoloPostprocessor::init(const RppYoloPostprocessConfig& config)
 
     const auto& plan = nms_->plan();
     initialized_ = true;
-    std::cout << "Using nms_opt_lib: model_N=" << plan.input_N
-              << " input=" << (config_.output_is_fp32 ? "fp32" : "bf16")
-              << " backend=" << (plan.resolved_index_type == rpp_nms_opt::NmsIndexType::U16 ? "U16" : "U32")
-              << " geometry=" << plan.bucket_input_row << ','
-              << plan.bucket_block_dim_x << 'x' << plan.bucket_block_dim_y
-              << " grid=" << plan.bucket_grid_dim_x << 'x' << plan.bucket_grid_dim_y
-              << " bucket_count=" << plan.candidate_capacity
-              << " physical_N=" << plan.physical_N
-              << " iou_format=" << static_cast<int>(plan.resolved_iou_matrix_format)
-              << " profile=" << plan.experience_profile_id
-              << " source=" << static_cast<int>(plan.geometry_source)
+    std::cout << "[POST    ] Optimized RPP NMS ready: rows=" << plan.input_N
+              << ", model output="
+              << (config_.output_is_fp32 ? "FP32" : "BF16")
+              << ", index="
+              << (plan.resolved_index_type == rpp_nms_opt::NmsIndexType::U16
+                      ? "U16" : "U32")
               << std::endl;
     return true;
 }

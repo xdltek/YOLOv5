@@ -15,17 +15,6 @@ using ProfileClock = std::chrono::high_resolution_clock;
 constexpr size_t kSafeSramBudgetBytes = 22U * 1024U * 1024U;
 
 /**
- * @brief Check whether a preprocessing format is part of the YUV family.
- * @param format Source input layout.
- */
-bool is_yuv_format(PreprocessInputFormat format)
-{
-    return format == PreprocessInputFormat::YUV_I420 ||
-           format == PreprocessInputFormat::NV12 ||
-           format == PreprocessInputFormat::NV21;
-}
-
-/**
  * @brief Check whether the RPP YOLO preprocessing path has an implementation for the format.
  * @param format Source input layout.
  */
@@ -415,10 +404,6 @@ bool RppYoloPreprocessor::validateInput(const PreprocessInput& input) const
         std::cerr << "Preprocessing input exceeds initialized maximum dimensions." << std::endl;
         return false;
     }
-    if (is_yuv_format(input.format) && input.format != PreprocessInputFormat::YUV_I420) {
-        std::cerr << "Unsupported YUV format. Only I420 is implemented." << std::endl;
-        return false;
-    }
     if (input.format == PreprocessInputFormat::YUV_I420 &&
         ((input.width % 2) != 0 || (input.height % 2) != 0)) {
         std::cerr << "I420 input width and height must be even." << std::endl;
@@ -448,8 +433,6 @@ size_t rpp_preprocess_input_bytes(PreprocessInputFormat format, int width, int h
     size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
     switch (format) {
         case PreprocessInputFormat::YUV_I420:
-        case PreprocessInputFormat::NV12:
-        case PreprocessInputFormat::NV21:
             return pixels * 3U / 2U;
         case PreprocessInputFormat::RGB_HWC:
         case PreprocessInputFormat::BGR_HWC:
