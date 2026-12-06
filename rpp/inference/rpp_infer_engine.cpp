@@ -70,7 +70,7 @@ std::filesystem::path engineCachePath(const std::string& model_path, const std::
     std::filesystem::path model(model_path);
     std::ostringstream filename;
     filename << model.filename().string() << ".openrt" << OPENRT_VERSION
-             << ".bf16." << fingerprint << ".engine";
+             << ".sdk1612.bf16.rows-bf16." << fingerprint << ".engine";
     return model.parent_path() / ".engine_cache" / filename.str();
 }
 
@@ -189,7 +189,49 @@ bool RppInferEngine::init()
         return false;
     }
 
-    // Build a single-batch BF16-capable engine while preserving the ONNX tensor boundary.
+    // Normalize supported detection heads before engine construction. Classic
+    // YOLOv5 already exposes [N, 5+C]; YOLOv5u exposes [4+C, N]. The optimized
+    // NMS backend consumes row-major BF16, so transpose only the latter and
+    // keep the normalized tensor on the accelerator boundary.
+    if (network->getNbOutputs() != 1) {
+        std::cerr << "Exactly one detection output is required." << std::endl;
+        return false;
+    }
+    infer1::ITensor* raw_output = network->getOutput(0);
+    infer1::Dims raw_dims = raw_output->getDimensions();
+    if (raw_dims.nbDims != 2) {
+        std::cerr << "Detection output must be [N,C] or [C,N]." << std::endl;
+        return false;
+    }
+    const bool channel_major = raw_dims.d[0] >= 5 && raw_dims.d[0] <= 1024 &&
+                               raw_dims.d[1] > raw_dims.d[0];
+    infer1::ITensor* rows = raw_output;
+    network->unmarkOutput(*raw_output);
+    if (channel_major) {
+        infer1::IShuffleLayer* transpose = network->addShuffle(*raw_output);
+        if (transpose == nullptr) {
+            std::cerr << "Unable to normalize channel-major detection output." << std::endl;
+            return false;
+        }
+        infer1::Permutation permutation{};
+        permutation.order[0] = 1;
+        permutation.order[1] = 0;
+        transpose->setFirstTranspose(permutation);
+        rows = transpose->getOutput(0);
+    }
+    infer1::IIdentityLayer* bf16_output = network->addIdentity(*rows);
+    if (bf16_output == nullptr) {
+        std::cerr << "Unable to create BF16 detection output." << std::endl;
+        return false;
+    }
+    bf16_output->setPrecision(infer1::DataType::kBF);
+    bf16_output->setOutputType(0, infer1::DataType::kBF);
+    bf16_output->getOutput(0)->setType(infer1::DataType::kBF);
+    bf16_output->getOutput(0)->setName("yolo_rows_bf16");
+    network->markOutput(*bf16_output->getOutput(0));
+
+    // Build a single-batch BF16-capable engine and keep the normalized output
+    // boundary in BF16 for the optimized postprocessor.
     builder->setMaxBatchSize(1);
     config->setMaxWorkspaceSize((size_t)1_GiB);
     config->setFlag(BuilderFlag::kBF16);

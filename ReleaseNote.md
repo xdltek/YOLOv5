@@ -4,6 +4,37 @@
 
 Language switch: click [English](#english) or [中文](#chinese) to jump to the corresponding section.
 
+## SDK 1.6.12 Application Update
+
+This update qualifies the application on SDK 1.6.12.1 and adds detection-output normalization for both classic YOLOv5 `[N,85]` and YOLOv5u `[84,N]` contracts.
+
+### Customer-visible changes
+
+- Added application-local optimized RPP NMS source; the build uses the installed SDK toolchain and requires no additional prebuilt NMS shared library.
+- Normalized channel-major detection output inside the OpenRT engine and kept the postprocess boundary in BF16, avoiding a BF16-to-FP32-to-BF16 round trip.
+- Added true confidence values, compact result transfer, exact compact-list suppression, and separate OpenRT-model and accelerator-compute FPS reporting.
+- Preserved the three-stage preprocess, OpenRT inference, and postprocess application architecture. A complete GraphIR engine was evaluated but is not released because the general model and NMS workspace cannot fit reliably within the 24 MiB SRAM budget.
+- Added a deterministic exact fallback for output heads that did not qualify with optimized NMS geometry.
+
+### Qualified models and performance
+
+| Model | Input | End-to-end latency | End-to-end FPS | OpenRT model FPS | Accelerator compute FPS | Status |
+|---|---|---:|---:|---:|---:|---|
+| YOLOv5nu | 640×640 | 10.270 ms | 97.370 | 290.782 | 124.416 | PASS |
+| YOLOv5su | 640×640 | 11.938 ms | 83.763 | 201.450 | 103.928 | PASS |
+| YOLOv5mu | 640×640 | 20.427 ms | 48.955 | 82.946 | 55.857 | PASS |
+| YOLOv5lu | 640×640 | 27.726 ms | 36.068 | 52.375 | 39.794 | PASS |
+| YOLOv5xu | 640×640 | 42.672 ms | 23.434 | 29.036 | 24.981 | PASS |
+| YOLOv5nu | 1280×1024 | 22.610 ms | 44.228 | 90.514 | 68.990 | PASS |
+
+Each result uses one complete-pipeline warmup and 20 measured RGB frames. Engine construction and visualization are excluded. Model files are validation inputs and are not included in the repository or release package.
+
+### Qualification boundaries
+
+- YOLOv5u s/m/l/x at 1280×1024 execute but did not pass the FP32 reference spot-check under BF16 OpenRT execution; they are not release-supported.
+- All provided 1920×1088 n/s/m/l/x profiles fail preprocessing SRAM allocation and are not release-supported.
+- Full dataset mAP qualification remains required for production use on customer data.
+
 ## RPP-Accelerated YOLOv5 Application V2.0
 
 This release note records only the final differences between the current code and the baseline tag below.
@@ -71,7 +102,7 @@ Each reference result uses one complete-pipeline warmup followed by 20 measured 
 - Updated postprocessing to run YOLOv5 output processing and NMS on RPP instead of the baseline CPU-side application path.
 - Fused FP32-to-BF16 conversion, box/score slicing, and NMS into one local-SDK OpenRT/RppRT engine to reduce per-frame postprocess submissions without adding a shared-library dependency.
 - Updated application execution to use explicit initialization, one warmup pass, measured loops, rendered output, and stage-level timing.
-- Updated timing output to highlight end-to-end FPS and OpenRT inference FPS, while reporting H2D, D2H, and stage latency separately.
+- Updated timing output to highlight end-to-end, OpenRT-model, and accelerator-compute FPS, while reporting H2D, D2H, and stage latency separately.
 - Decoupled compilation from model preparation. `scripts/build.sh` no longer checks, downloads, or verifies ONNX files; scripts and C++ executables consistently use `-m/--model`, `-i/--input`, and `-o/--output`, and fall back to `weights/yolov5s.onnx` only when it exists.
 - Added content-keyed OpenRT engine caching with explicit build/reuse runtime logs.
 - Added cache-load error detection. A cache that reports OpenRT deserialization errors is rejected and rebuilt from ONNX instead of being used for inference.
@@ -95,6 +126,37 @@ Each reference result uses one complete-pipeline warmup followed by 20 measured 
 # 发布说明
 
 语言切换：点击 [English](#english) 或 [中文](#chinese) 跳转到对应语言章节。
+
+## SDK 1.6.12 应用更新
+
+本次更新完成 SDK 1.6.12.1 资格验证，并新增经典 YOLOv5 `[N,85]` 与 YOLOv5u `[84,N]` 检测输出合同的自动归一化。
+
+### 客户可见变更
+
+- 新增应用内优化 RPP NMS 源码；使用已安装 SDK 工具链编译，无需额外的预编译 NMS 共享库。
+- 在 OpenRT engine 内归一化通道优先检测输出，后处理边界保持 BF16，避免 BF16-to-FP32-to-BF16 往返转换。
+- 新增真实置信度、紧凑结果回传、紧凑列表精确抑制保护，以及独立的 OpenRT 模型 FPS 与加速计算 FPS 报告。
+- 保持“前处理、OpenRT 推理、后处理”三阶段应用架构。已评估完整 GraphIR engine，但通用模型与 NMS 工作区无法稳定满足 24 MiB SRAM 预算，因此未纳入发布。
+- 对未通过优化 NMS 几何资格验证的输出头新增确定性精确回退。
+
+### 已通过资格验证的模型与性能
+
+| 模型 | 输入 | 端到端延迟 | 端到端 FPS | OpenRT 模型 FPS | 加速计算 FPS | 状态 |
+|---|---|---:|---:|---:|---:|---|
+| YOLOv5nu | 640×640 | 10.270 ms | 97.370 | 290.782 | 124.416 | 通过 |
+| YOLOv5su | 640×640 | 11.938 ms | 83.763 | 201.450 | 103.928 | 通过 |
+| YOLOv5mu | 640×640 | 20.427 ms | 48.955 | 82.946 | 55.857 | 通过 |
+| YOLOv5lu | 640×640 | 27.726 ms | 36.068 | 52.375 | 39.794 | 通过 |
+| YOLOv5xu | 640×640 | 42.672 ms | 23.434 | 29.036 | 24.981 | 通过 |
+| YOLOv5nu | 1280×1024 | 22.610 ms | 44.228 | 90.514 | 68.990 | 通过 |
+
+每项结果均执行 1 次完整 pipeline warmup，并正式测量 20 帧 RGB；不包含 engine 构建和可视化。模型文件仅作为验证输入，不包含在仓库或发布包中。
+
+### 资格验证边界
+
+- 1280×1024 的 YOLOv5u s/m/l/x 可以执行，但 BF16 OpenRT 结果未通过 FP32 参考抽样，不属于发布支持范围。
+- 用户提供的 1920×1088 n/s/m/l/x 均在前处理 SRAM 分配阶段失败，不属于发布支持范围。
+- 在客户数据上用于生产前，仍需完成完整数据集 mAP 验收。
 
 ## RPP 加速 YOLOv5 应用 V2.0
 
@@ -163,7 +225,7 @@ Each reference result uses one complete-pipeline warmup followed by 20 measured 
 - 后处理更新为在 RPP 上执行 YOLOv5 输出处理和 NMS，不再使用基准版本的 CPU 侧应用后处理路径。
 - 将 FP32-to-BF16 转换、box/score 切分和 NMS 融合为一个基于本地 SDK 的 OpenRT/RppRT engine，减少每帧后处理提交次数，且不新增 shared library 依赖。
 - 应用执行流程更新为显式初始化、一次 warmup、多轮测量、结果绘制和阶段级耗时输出。
-- 计时输出重点展示端到端 FPS 和 OpenRT 单推理 FPS，同时单独打印 H2D、D2H 及各阶段延迟。
+- 计时输出重点展示端到端 FPS、OpenRT 模型 FPS 和加速计算 FPS，同时单独打印 H2D、D2H 及各阶段延迟。
 - 编译与模型准备解耦。`scripts/build.sh` 不再检查、下载或校验 ONNX；脚本与 C++ 可执行程序统一使用 `-m/--model`、`-i/--input` 和 `-o/--output`，且仅在 `weights/yolov5s.onnx` 存在时使用默认模型。
 - 新增基于模型内容的 OpenRT engine 缓存，并在运行日志中明确打印新建或复用状态。
 - 新增缓存加载错误检测。若缓存反序列化时报告 OpenRT 错误，程序会拒绝该缓存并从 ONNX 重建，不会继续用于推理。

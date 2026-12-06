@@ -6,7 +6,7 @@
 
 ![XDL Logo](docs/logo/logo_color_horizontal.png)
 
-This package runs validated classic YOLOv5 object-detection models on RPP accelerator hardware. It provides ready-to-use build, inference, and benchmark commands for RGB images and I420 YUV frames, together with reusable C++ integration examples.
+This package runs validated YOLOv5 object-detection models on RPP accelerator hardware. It provides ready-to-use build, inference, and benchmark commands for RGB images and I420 YUV frames, together with reusable C++ integration examples.
 
 **Table Of Contents**
 
@@ -86,6 +86,8 @@ Linked paths in this section can be clicked to jump to their detailed README.
   Local model drop-in directory. The directory is kept in Git, but model files are ignored.
 - `3rd_party/`
   `argparse` header-only dependency used by the application executables.
+- `third_party/rpp_nms_opt/`
+  Application-local optimized NMS source compiled with the installed SDK. No prebuilt NMS shared library is required.
 
 This repository does not include or track ONNX model files in Git. Building is independent of model availability and never downloads or verifies an ONNX file. At runtime, pass a model with `-m/--model`. When that option is omitted, the scripts use `weights/yolov5s.onnx` only if the user has placed it there; otherwise they print a clear model-path error and exit. Class names for overlays are the embedded MS COCO 80-class list in `src/yolov5/labels.cpp` (`coco80_class_labels()`), matching standard YOLOv5 COCO pretrained ordering.
 
@@ -253,8 +255,8 @@ Select the applicable workload guide:
             v
 +------------------------+
 | Draw boxes, save image,|
-| print pipeline and     |
-| inference-only FPS     |
+| print end-to-end, model|
+| and accelerator FPS    |
 +------------------------+
 ```
 
@@ -284,6 +286,7 @@ The following components provide the primary C++ integration interfaces:
 - Inference engine initialization and creation flow
 - Host/device buffer usage through shared helpers in the RPP execution path
 - Detection decoding, NMS, and image rendering logic
+- Automatic normalization of classic `[N,85]` and YOLOv5u `[84,N]` detection outputs to a row-major BF16 postprocess boundary
 
 ## Application Integration
 
@@ -294,8 +297,10 @@ The following components provide the primary C++ integration interfaces:
 
 ## Known Limitations
 
-- This release supports only the static, simplified COCO80 P5 and P6 contracts listed under [Validated Models](#validated-models). Dynamic shapes, other model families, custom-class outputs, and nonstandard coordinate layouts require separate adaptation and validation.
-- The application uses independent preprocessing, OpenRT inference, and postprocessing stages. Graph mode is not used.
+- Release support is limited to the static, simplified COCO80 detection contracts listed under [Validated Models](#validated-models). Dynamic shapes, custom-class outputs, and unlisted model/shape combinations require separate validation.
+- The customer runtime remains a three-stage preprocessing, OpenRT inference, and postprocessing pipeline. A full preprocess-model-NMS GraphIR engine was evaluated but is not enabled because the general YOLOv5 models and NMS workspace do not fit reliably in the 24 MiB SRAM budget.
+- YOLOv5u s/m/l/x at 1280×1024 can execute, but their BF16 OpenRT results did not meet the FP32 reference spot-check in this SDK and are not release-supported. The 1920×1088 profiles fail preprocessing SRAM allocation and are also outside the supported set.
+- Functional detection checks and FP32 reference spot-checks do not replace a dataset-level mAP qualification on the customer's target data.
 
 ## Troubleshooting
 
@@ -306,7 +311,44 @@ The following components provide the primary C++ integration interfaces:
 
 ## Validated Models
 
-The application was validated with four static FP32 COCO80 detection contracts. Model files were local validation inputs only and are not repository or release artifacts.
+### SDK 1.6.12 release validation
+
+SDK 1.6.12 accepts both classic row-major detection output and channel-major YOLOv5u output. The engine normalizes the output layout and converts only the postprocess boundary to BF16. The 640×640 YOLOv5u profiles use the application-local optimized NMS with an exact compact-list suppression guard. Larger or classic output heads use the exact fallback because the optimized geometry produced model-dependent result deltas during qualification.
+
+| Model | Input | ONNX output | RGB validation | Postprocess path | Status |
+|---|---|---|---|---|---|
+| YOLOv5nu/su/mu/lu/xu | 640×640 | `[1,84,8400]` | 20 measured frames, non-empty detections, rendered output | RPP optimized NMS | PASS |
+| YOLOv5nu | 1280×1024 | `[1,84,26880]` | 20 measured frames, 30 detections; FP32 reference also 30 | Exact BF16 fallback | PASS |
+| YOLOv5su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | Executable, but FP32 reference spot-check failed | — | Not released |
+| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | Preprocessing SRAM allocation failed | — | Not released |
+
+#### SDK 1.6.12 RGB performance
+
+| Model | Preprocess | Model | Postprocess | End-to-end | End-to-end FPS | OpenRT model FPS | Accelerator compute FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| YOLOv5nu 640×640 | 1.626 ms | 3.439 ms | 3.161 ms | 10.270 ms | 97.370 | 290.782 | 124.416 |
+| YOLOv5su 640×640 | 1.661 ms | 4.964 ms | 3.206 ms | 11.938 ms | 83.763 | 201.450 | 103.928 |
+| YOLOv5mu 640×640 | 1.815 ms | 12.056 ms | 4.115 ms | 20.427 ms | 48.955 | 82.946 | 55.857 |
+| YOLOv5lu 640×640 | 1.986 ms | 19.093 ms | 4.155 ms | 27.726 ms | 36.068 | 52.375 | 39.794 |
+| YOLOv5xu 640×640 | 1.763 ms | 34.440 ms | 3.987 ms | 42.672 ms | 23.434 | 29.036 | 24.981 |
+| YOLOv5nu 1280×1024 | 3.447 ms | 11.048 ms | 5.710 ms | 22.610 ms | 44.228 | 90.514 | 68.990 |
+
+Each result is the average of 20 measured RGB frames after one complete-pipeline warmup. Engine construction and visualization are excluded. `OpenRT model FPS` is calculated from model execution time only. `Accelerator compute FPS` covers preprocessing, model execution, and device NMS where used; it excludes host result processing and transfers.
+
+### 1.6.11 and 1.6.12 reference comparison
+
+The two releases validate different exported model families, so the table below is a release-reference comparison rather than a controlled same-ONNX speedup claim. YOLOv5u contains a different detection architecture from classic YOLOv5.
+
+| Profile | 1.6.11 reference FPS | 1.6.12 reference FPS | Interpretation |
+|---|---:|---:|---|
+| Classic YOLOv5n 640×640 | 121.850 | 87.465 | 1.6.12 exact fallback preserves the classic output contract; no uplift is claimed. |
+| Classic YOLOv5s 640×640 | 104.840 | 75.472 | 1.6.12 exact fallback preserves the classic output contract; no uplift is claimed. |
+| YOLOv5nu 640×640 | Not qualified | 97.370 | New qualified `[84,N]` contract in 1.6.12. |
+| YOLOv5su 640×640 | Not qualified | 83.763 | New qualified `[84,N]` contract in 1.6.12. |
+
+### SDK 1.6.11 validated baseline
+
+The 1.6.11 application was validated with the four static FP32 COCO80 detection contracts below. Model files were local validation inputs only and are not repository or release artifacts.
 
 | Model family | Input | Output | Classes | Opset | Status |
 |---|---|---|---:|---:|---|
@@ -317,9 +359,9 @@ The application was validated with four static FP32 COCO80 detection contracts. 
 
 P5 identifies the standard `yolov5n`, `yolov5s`, `yolov5m`, `yolov5l`, and `yolov5x` models. Classic P6 identifies the corresponding models with a `6` suffix: `yolov5n6`, `yolov5s6`, `yolov5m6`, `yolov5l6`, and `yolov5x6`.
 
-Validation covered ONNX checker, OpenRT/RPP engine initialization, one complete-pipeline warmup, 20 measured RGB frames, fused RPP postprocessing, non-empty detections, and rendered result images. All 20 profiles also passed the I420 YUV application with one warmup and one measured frame.
+The 1.6.11 validation covered ONNX checker, OpenRT/RPP engine initialization, one complete-pipeline warmup, 20 measured RGB frames, RPP postprocessing, non-empty detections, and rendered result images. All 20 profiles also passed the I420 YUV application with one warmup and one measured frame.
 
-### P5 640×640 performance
+#### P5 640×640 performance
 
 | Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
 |---|---:|---:|---:|---:|---:|---|
@@ -329,7 +371,7 @@ Validation covered ONNX checker, OpenRT/RPP engine initialization, one complete-
 | YOLOv5l 640×640 | 1.816 ms | 17.599 ms | 4.978 ms | 24.393 ms | 40.996 | PASS |
 | YOLOv5x 640×640 | 1.847 ms | 31.235 ms | 4.725 ms | 37.808 ms | 26.449 | PASS |
 
-### P6 640×640 performance
+#### P6 640×640 performance
 
 | Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
 |---|---:|---:|---:|---:|---:|---|
@@ -339,7 +381,7 @@ Validation covered ONNX checker, OpenRT/RPP engine initialization, one complete-
 | YOLOv5l6 640×640 | 1.806 ms | 18.446 ms | 4.852 ms | 25.104 ms | 39.834 | PASS |
 | YOLOv5x6 640×640 | 1.902 ms | 33.006 ms | 4.900 ms | 39.808 ms | 25.121 | PASS |
 
-### P5 1280×1024 performance
+#### P5 1280×1024 performance
 
 | Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
 |---|---:|---:|---:|---:|---:|---|
@@ -349,7 +391,7 @@ Validation covered ONNX checker, OpenRT/RPP engine initialization, one complete-
 | YOLOv5l 1280×1024 | 2.821 ms | 60.542 ms | 10.106 ms | 73.469 ms | 13.611 | PASS |
 | YOLOv5x 1280×1024 | 2.805 ms | 115.032 ms | 10.302 ms | 128.139 ms | 7.804 | PASS |
 
-### P6 1280×1024 performance
+#### P6 1280×1024 performance
 
 | Model profile | Preprocess | Inference | Postprocess | End-to-end | FPS | Status |
 |---|---:|---:|---:|---:|---:|---|
@@ -385,7 +427,7 @@ python export.py \
 python -m onnxsim yolov5s.onnx yolov5s_sim.onnx
 ```
 
-For the validated high-resolution contract, use `--imgsz 1280 1024 --opset 19`; the dimensions are height followed by width. Replace `yolov5s.pt` with a validated P5 weight (`yolov5n.pt`, `yolov5m.pt`, `yolov5l.pt`, or `yolov5x.pt`) or classic P6 weight (`yolov5n6.pt`, `yolov5s6.pt`, `yolov5m6.pt`, `yolov5l6.pt`, or `yolov5x6.pt`) as required. Update both filenames in the `onnxsim` command, then pass the generated `*_sim.onnx` file with `-m/--model`. YOLOv5u and P6-u models are not part of the validated contracts above. As an optional convenience, a YOLOv5s model placed at `weights/yolov5s.onnx` is used when the model option is omitted.
+Replace `yolov5s.pt` with the required classic YOLOv5 weight and update both filenames in the `onnxsim` command. The current 1.6.12 release table also includes separately qualified Ultralytics YOLOv5u exports; only the exact model/shape combinations marked PASS are release-supported. Pass the generated `*_sim.onnx` file with `-m/--model`. As an optional convenience, a YOLOv5s model placed at `weights/yolov5s.onnx` is used when the model option is omitted.
 
 ---
 
@@ -397,7 +439,7 @@ For the validated high-resolution contract, use `--imgsz 1280 1024 --opset 19`; 
 
 ![XDL Logo](docs/logo/logo_color_horizontal.png)
 
-本产品用于在 RPP 加速硬件上运行经过验证的经典 YOLOv5 目标检测模型，提供可直接使用的 RGB 图片和 I420 YUV 帧编译、推理及性能测试命令，并附带可复用的 C++ 集成示例。
+本产品用于在 RPP 加速硬件上运行经过验证的 YOLOv5 目标检测模型，提供可直接使用的 RGB 图片和 I420 YUV 帧编译、推理及性能测试命令，并附带可复用的 C++ 集成示例。
 
 **中文目录**
 
@@ -477,6 +519,8 @@ scripts/benchmark.sh --model /path/to/yolov5_model.onnx --demo rgb --loop 20
   本地模型放置目录。目录本身保留在 Git 中，但模型文件不会提交。
 - `3rd_party/`
   应用可执行程序使用的 `argparse` header-only 依赖。
+- `third_party/rpp_nms_opt/`
+  使用本机 SDK 编译的应用内优化 NMS 源码；无需预编译 NMS 共享库。
 
 本仓库不包含 ONNX 模型文件，也不在 Git 中跟踪此类文件。编译过程与模型是否存在无关，也不会下载或校验 ONNX。运行时应通过 `-m/--model` 传入模型；如果省略该参数，脚本仅在用户已将模型放置为 `weights/yolov5s.onnx` 时使用该文件，否则会输出明确的模型路径错误并退出。可视化使用的类别名称来自 `src/yolov5/labels.cpp` 中内置的 MS COCO 80 类列表 `coco80_class_labels()`，顺序与标准 YOLOv5 COCO 预训练模型一致。
 
@@ -641,8 +685,8 @@ build/bin/yolov5_yuv_frame_demo \
             v
 +------------------------+
 | 绘制检测框、保存图片、 |
-| 打印端到端与单推理 |
-| FPS                    |
+| 打印端到端、模型与     |
+| 加速计算 FPS           |
 +------------------------+
 ```
 
@@ -672,6 +716,7 @@ build/bin/yolov5_yuv_frame_demo \
 - 推理 engine 初始化和创建流程
 - RPP 执行路径中的 host/device buffer 使用方式
 - 检测结果解码、NMS 和图片可视化逻辑
+- 将经典 `[N,85]` 与 YOLOv5u `[84,N]` 检测输出自动归一化为 BF16 行优先后处理边界
 
 ## 应用集成
 
@@ -682,8 +727,10 @@ build/bin/yolov5_yuv_frame_demo \
 
 ## 已知限制
 
-- 本版本仅支持[已验证模型](#已验证模型)中列出的静态维度、已简化 COCO80 P5/P6 模型契约。动态维度、其他模型系列、自定义类别输出和非标准坐标布局需要单独适配并重新验证。
-- 应用采用独立的前处理、OpenRT 推理和后处理阶段，不使用 Graph 模式。
+- 发布支持范围仅限[已验证模型](#已验证模型)中列出的静态维度、已简化 COCO80 检测合同。动态维度、自定义类别输出及未列出的模型/尺寸组合需要单独验证。
+- 客户运行路径仍为“前处理、OpenRT 推理、后处理”三阶段。已评估完整的前处理—模型—NMS GraphIR engine，但通用 YOLOv5 模型与 NMS 工作区无法稳定满足 24 MiB SRAM 预算，因此本版本未启用整图路径。
+- 1280×1024 的 YOLOv5u s/m/l/x 可以执行，但其 BF16 OpenRT 结果未通过本 SDK 下的 FP32 参考抽样，不属于发布支持范围。1920×1088 规格在前处理 SRAM 分配阶段失败，同样不属于支持范围。
+- 功能检测与 FP32 参考抽样不能替代基于客户目标数据集的完整 mAP 验收。
 
 ## 故障排查
 
@@ -694,7 +741,44 @@ build/bin/yolov5_yuv_frame_demo \
 
 ## 已验证模型
 
-应用已验证四组静态 FP32 COCO80 检测契约。模型文件仅作为本地验证输入，不属于仓库或发布物。
+### SDK 1.6.12 发布验证
+
+SDK 1.6.12 同时接受经典行优先输出和 YOLOv5u 通道优先输出。engine 会归一化输出布局，并仅在后处理边界转换为 BF16。640×640 YOLOv5u 使用应用内优化 NMS，并对紧凑结果再执行一次精确抑制保护；更大的输出头或经典输出头在资格验证中出现模型相关差异，因此使用精确回退。
+
+| 模型 | 输入 | ONNX 输出 | RGB 验证 | 后处理路径 | 状态 |
+|---|---|---|---|---|---|
+| YOLOv5nu/su/mu/lu/xu | 640×640 | `[1,84,8400]` | 20 帧正式测量、非空检测、成功输出检测图 | RPP 优化 NMS | 通过 |
+| YOLOv5nu | 1280×1024 | `[1,84,26880]` | 20 帧正式测量，检测数 30；FP32 参考同为 30 | BF16 精确回退 | 通过 |
+| YOLOv5su/mu/lu/xu | 1280×1024 | `[1,84,26880]` | 可执行，但未通过 FP32 参考抽样 | — | 不发布 |
+| YOLOv5nu/su/mu/lu/xu | 1920×1088 | `[1,84,42840]` | 前处理 SRAM 分配失败 | — | 不发布 |
+
+#### SDK 1.6.12 RGB 性能
+
+| 模型 | 前处理 | 模型 | 后处理 | 端到端 | 端到端 FPS | OpenRT 模型 FPS | 加速计算 FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| YOLOv5nu 640×640 | 1.626 ms | 3.439 ms | 3.161 ms | 10.270 ms | 97.370 | 290.782 | 124.416 |
+| YOLOv5su 640×640 | 1.661 ms | 4.964 ms | 3.206 ms | 11.938 ms | 83.763 | 201.450 | 103.928 |
+| YOLOv5mu 640×640 | 1.815 ms | 12.056 ms | 4.115 ms | 20.427 ms | 48.955 | 82.946 | 55.857 |
+| YOLOv5lu 640×640 | 1.986 ms | 19.093 ms | 4.155 ms | 27.726 ms | 36.068 | 52.375 | 39.794 |
+| YOLOv5xu 640×640 | 1.763 ms | 34.440 ms | 3.987 ms | 42.672 ms | 23.434 | 29.036 | 24.981 |
+| YOLOv5nu 1280×1024 | 3.447 ms | 11.048 ms | 5.710 ms | 22.610 ms | 44.228 | 90.514 | 68.990 |
+
+每项结果均为完整 pipeline warmup 1 次后正式测量 20 帧的平均值，不包含 engine 构建和可视化。`OpenRT 模型 FPS` 仅根据模型执行时间计算。`加速计算 FPS` 包含前处理、模型执行及使用设备 NMS 时的 NMS 设备时间，不包含 host 结果处理和数据传输。
+
+### 1.6.11 与 1.6.12 参考对比
+
+两个版本验证的导出模型系列不同，因此下表是版本参考数据对比，不代表同一 ONNX 的受控性能提升。YOLOv5u 与经典 YOLOv5 使用不同的检测架构。
+
+| 规格 | 1.6.11 参考 FPS | 1.6.12 参考 FPS | 说明 |
+|---|---:|---:|---|
+| 经典 YOLOv5n 640×640 | 121.850 | 87.465 | 1.6.12 使用精确回退保持经典输出合同，不宣称性能提升。 |
+| 经典 YOLOv5s 640×640 | 104.840 | 75.472 | 1.6.12 使用精确回退保持经典输出合同，不宣称性能提升。 |
+| YOLOv5nu 640×640 | 未验证 | 97.370 | 1.6.12 新增通过资格验证的 `[84,N]` 合同。 |
+| YOLOv5su 640×640 | 未验证 | 83.763 | 1.6.12 新增通过资格验证的 `[84,N]` 合同。 |
+
+### SDK 1.6.11 已验证基线
+
+1.6.11 应用已验证下列四组静态 FP32 COCO80 检测合同。模型文件仅作为本地验证输入，不属于仓库或发布物。
 
 | 模型系列 | 输入 | 输出 | 类别数 | Opset | 状态 |
 |---|---|---|---:|---:|---|
@@ -705,9 +789,9 @@ build/bin/yolov5_yuv_frame_demo \
 
 P5 表示标准 `yolov5n`、`yolov5s`、`yolov5m`、`yolov5l` 和 `yolov5x` 模型。经典 P6 表示名称带 `6` 后缀的对应模型：`yolov5n6`、`yolov5s6`、`yolov5m6`、`yolov5l6` 和 `yolov5x6`。
 
-验证内容包括 ONNX checker、OpenRT/RPP engine 初始化、1 次完整 pipeline warmup、20 帧 RGB 正式测量、融合 RPP 后处理、非空检测结果和检测图输出。全部 20 个规格还通过了 I420 YUV 应用验证，每项执行 1 次 warmup 和 1 帧正式测量。
+1.6.11 验证内容包括 ONNX checker、OpenRT/RPP engine 初始化、1 次完整 pipeline warmup、20 帧 RGB 正式测量、RPP 后处理、非空检测结果和检测图输出。全部 20 个规格还通过了 I420 YUV 应用验证，每项执行 1 次 warmup 和 1 帧正式测量。
 
-### P5 640×640 性能
+#### P5 640×640 性能
 
 | 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
 |---|---:|---:|---:|---:|---:|---|
@@ -717,7 +801,7 @@ P5 表示标准 `yolov5n`、`yolov5s`、`yolov5m`、`yolov5l` 和 `yolov5x` 模�
 | YOLOv5l 640×640 | 1.816 ms | 17.599 ms | 4.978 ms | 24.393 ms | 40.996 | PASS |
 | YOLOv5x 640×640 | 1.847 ms | 31.235 ms | 4.725 ms | 37.808 ms | 26.449 | PASS |
 
-### P6 640×640 性能
+#### P6 640×640 性能
 
 | 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
 |---|---:|---:|---:|---:|---:|---|
@@ -727,7 +811,7 @@ P5 表示标准 `yolov5n`、`yolov5s`、`yolov5m`、`yolov5l` 和 `yolov5x` 模�
 | YOLOv5l6 640×640 | 1.806 ms | 18.446 ms | 4.852 ms | 25.104 ms | 39.834 | PASS |
 | YOLOv5x6 640×640 | 1.902 ms | 33.006 ms | 4.900 ms | 39.808 ms | 25.121 | PASS |
 
-### P5 1280×1024 性能
+#### P5 1280×1024 性能
 
 | 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
 |---|---:|---:|---:|---:|---:|---|
@@ -737,7 +821,7 @@ P5 表示标准 `yolov5n`、`yolov5s`、`yolov5m`、`yolov5l` 和 `yolov5x` 模�
 | YOLOv5l 1280×1024 | 2.821 ms | 60.542 ms | 10.106 ms | 73.469 ms | 13.611 | PASS |
 | YOLOv5x 1280×1024 | 2.805 ms | 115.032 ms | 10.302 ms | 128.139 ms | 7.804 | PASS |
 
-### P6 1280×1024 性能
+#### P6 1280×1024 性能
 
 | 模型规格 | 前处理 | 推理 | 后处理 | 端到端 | FPS | 状态 |
 |---|---:|---:|---:|---:|---:|---|
@@ -773,4 +857,4 @@ python export.py \
 python -m onnxsim yolov5s.onnx yolov5s_sim.onnx
 ```
 
-如需使用已验证的高分辨率契约，请设置 `--imgsz 1280 1024 --opset 19`；尺寸顺序为高、宽。可按需将 `yolov5s.pt` 替换为已验证的 P5 权重（`yolov5n.pt`、`yolov5m.pt`、`yolov5l.pt` 或 `yolov5x.pt`）或经典 P6 权重（`yolov5n6.pt`、`yolov5s6.pt`、`yolov5m6.pt`、`yolov5l6.pt` 或 `yolov5x6.pt`）。同时更新 `onnxsim` 命令中的输入和输出文件名，并通过 `-m/--model` 传入生成的 `*_sim.onnx`。YOLOv5u 和 P6-u 模型不属于上述已验证契约。为便于本地使用，也可将 YOLOv5s 模型放置为 `weights/yolov5s.onnx`，作为未传入模型参数时的可选回退文件。
+按需将 `yolov5s.pt` 替换为目标经典 YOLOv5 权重，并同步更新 `onnxsim` 命令中的两个文件名。当前 1.6.12 发布表还包含经过单独资格验证的 Ultralytics YOLOv5u 导出模型；只有表中明确标记“通过”的模型与尺寸组合属于发布支持范围。通过 `-m/--model` 传入生成的 `*_sim.onnx`。为便于本地使用，也可将 YOLOv5s 模型放置为 `weights/yolov5s.onnx`，作为未传入模型参数时的可选回退文件。

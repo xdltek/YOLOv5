@@ -67,15 +67,14 @@ The CPU does not run YOLOv5 decode or NMS in the normal application path. It par
 
 ## Postprocess Contract
 
-`postprocess/RppYoloPostprocessor` assumes a standard YOLOv5 output tensor layout:
+Postprocessing accepts the normalized row-major contracts below:
 
 ```text
 [x, y, w, h, objectness, class_scores...]
+[x, y, w, h, class_scores...]
 ```
 
-Models with a different output layout are outside the validated product scope and require coordinated configuration, parsing, and validation changes.
-
-The normal application path keeps YOLO decode and NMS on RPP. The CPU restores selected boxes for result reporting and OpenCV visualization.
+The engine transposes supported channel-major output before this boundary. Qualified 8,400-row output uses optimized RPP NMS; other output sizes use the deterministic fallback described in the root README.
 
 ## Timing Ownership
 
@@ -85,7 +84,7 @@ Applications print stage-level timing:
 Input H2D -> Preprocess -> Inference -> Postprocess -> Output D2H
 ```
 
-The report highlights two throughput metrics: `End-to-end FPS`, calculated from preprocess + inference + postprocess latency, and `OpenRT inference FPS`, calculated from standalone engine execution latency. `Input H2D` and `Output D2H` remain separate transfer fields.
+The report highlights `End-to-end FPS` for the complete measured pipeline, `OpenRT model FPS` for model execution only, and `Accelerator compute FPS` for preprocessing, model execution, and device NMS where applicable. `Input H2D`, `Output D2H`, and host result processing remain separate fields.
 
 The RPP modules expose these timings through their result structures. More detailed device-side events are captured by `rpp_perf` when the project is built with `YOLO_ENABLE_RPP_PERF=ON`.
 
@@ -177,21 +176,20 @@ RPP 层会尽可能让中间 tensor 保留在 device 侧：
 - 输入 H2D 发生在前处理之前。RGB/BGR 应用复制解码后的图片字节；YUV 应用复制 I420 帧字节。
 - 前处理输出保留在 device 侧，并直接作为 `RppInferEngine` 的输入。
 - 推理输出保留在 device 侧，并直接作为 `RppYoloPostprocessor` 的输入。
-- 输出 D2H 复制 NMS 索引和 BF16 box tensor，CPU 使用这些数据恢复并绘制选中的检测框。
+- 通过资格验证的优化路径仅回传紧凑检测结果；精确回退路径会回传 BF16 行数据，并在 host 上执行确定性 NMS。
 
-常规应用路径中，CPU 不执行 YOLOv5 decode 或 NMS，仅解析返回的 NMS 索引和选中 box 数据用于可视化。
+控制台报告会分别显示设备 NMS、D2H 和 host 解析开销，便于识别当前模型使用的执行边界。
 
 ## 后处理约束
 
-`postprocess/RppYoloPostprocessor` 默认使用标准 YOLOv5 输出 tensor 布局：
+后处理接受以下两种已归一化的行优先合同：
 
 ```text
 [x, y, w, h, objectness, class_scores...]
+[x, y, w, h, class_scores...]
 ```
 
-不同输出布局的模型不属于已验证产品范围，需要同步更新配置、解析逻辑并重新完成验证。
-
-常规应用路径中，YOLO decode 和 NMS 保持在 RPP 上执行。CPU 负责恢复选中的检测框，用于结果输出和 OpenCV 可视化。
+engine 会在该边界前转置受支持的通道优先输出。通过资格验证的 8,400 行输出使用优化 RPP NMS；其他输出尺寸使用根 README 中说明的确定性回退。
 
 ## 计时归属
 
@@ -201,7 +199,7 @@ RPP 层会尽可能让中间 tensor 保留在 device 侧：
 Input H2D -> Preprocess -> Inference -> Postprocess -> Output D2H
 ```
 
-报告重点展示两项吞吐率指标：`End-to-end FPS` 根据前处理 + 推理 + 后处理耗时计算，`OpenRT inference FPS` 根据单独的 engine 执行耗时计算。`Input H2D` 和 `Output D2H` 仍作为独立传输指标打印。
+报告重点展示三项吞吐率指标：`End-to-end FPS` 对应完整测量 pipeline，`OpenRT model FPS` 仅对应模型执行，`Accelerator compute FPS` 对应前处理、模型执行以及适用时的设备 NMS。`Input H2D`、`Output D2H` 和 host 结果处理仍单独打印。
 
 RPP 模块通过各自的结果结构暴露这些耗时。更细粒度的 device 侧事件由 `rpp_perf` 捕获：项目需要使用 `YOLO_ENABLE_RPP_PERF=ON` 构建。
 

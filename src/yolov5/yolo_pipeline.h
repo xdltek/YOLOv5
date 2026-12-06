@@ -18,13 +18,8 @@
  * @brief Forward declaration for the reusable RppRT model inference engine.
  */
 class RppInferEngine;
-/**
- * @brief Forward declaration for the RPP-backed YOLOv5 postprocess module.
- */
+class RppExactYoloPostprocessor;
 class RppYoloPostprocessor;
-/**
- * @brief Forward declaration for the RPP-backed YOLOv5 preprocess module.
- */
 class RppYoloPreprocessor;
 
 /**
@@ -49,6 +44,9 @@ struct YoloV5StageTimes
     double preprocess_ms = 0.0;
     double inference_ms = 0.0;
     double postprocess_ms = 0.0;
+    double accelerator_compute_ms = 0.0;
+    double host_parse_ms = 0.0;
+    size_t logical_output_bytes = 0;
     double end_to_end_ms = 0.0;
 };
 
@@ -144,20 +142,17 @@ private:
      * @param height Source height.
      */
     bool ensurePreprocessor(int width, int height);
-    /**
-     * @brief Initialize YOLOv5 postprocessing after model output dimensions are known.
-     * @param class_names Class-name table used to size score channels.
-     */
-    bool initPostprocessor(const std::vector<std::string>& class_names);
 
     std::unique_ptr<RppInferEngine> infer_engine_;
     std::unique_ptr<RppYoloPreprocessor> preprocessor_;
     std::unique_ptr<RppYoloPostprocessor> postprocessor_;
+    std::unique_ptr<RppExactYoloPostprocessor> exact_postprocessor_;
 
     YoloV5PipelineOptions options_;
     YoloV5Config config_;
     int preprocessor_width_ = 0;
     int preprocessor_height_ = 0;
+    int class_count_ = 0;
     bool initialized_ = false;
 };
 

@@ -50,6 +50,9 @@ YoloV5StageTimes average_times(const YoloV5StageTimes& total, int count)
     average.preprocess_ms = total.preprocess_ms * scale;
     average.inference_ms = total.inference_ms * scale;
     average.postprocess_ms = total.postprocess_ms * scale;
+    average.accelerator_compute_ms = total.accelerator_compute_ms * scale;
+    average.host_parse_ms = total.host_parse_ms * scale;
+    average.logical_output_bytes = count > 0 ? total.logical_output_bytes / static_cast<size_t>(count) : total.logical_output_bytes;
     average.end_to_end_ms = total.end_to_end_ms * scale;
     return average;
 }
@@ -196,6 +199,9 @@ int main(int argc, char** argv)
         total_times.preprocess_ms += loop_times.preprocess_ms;
         total_times.inference_ms += loop_times.inference_ms;
         total_times.postprocess_ms += loop_times.postprocess_ms;
+        total_times.accelerator_compute_ms += loop_times.accelerator_compute_ms;
+        total_times.host_parse_ms += loop_times.host_parse_ms;
+        total_times.logical_output_bytes += loop_times.logical_output_bytes;
         total_times.end_to_end_ms += loop_times.end_to_end_ms;
         demo_reporter::print_progress(i + 1, repeat_count, progress_start);
     }

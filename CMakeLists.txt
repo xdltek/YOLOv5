@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.16.3)
 
-project(yolov5_rpp_application VERSION 2.0)
+project(yolov5_rpp_application VERSION 1.6.12)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -g -O0 -Wno-write-strings -Wno-error=deprecated-declarations -Wno-deprecated-declarations -Werror")
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-write-strings -Wno-error=deprecated-declarations -Wno-deprecated-declarations -Werror")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-rpath -Wl,$ORIGIN")
 
 set(CMAKE_CUDA_COMPILER_FORCED TRUE)
@@ -38,6 +41,11 @@ find_package(OpenCV REQUIRED COMPONENTS
     imgproc
     imgcodecs
 )
+find_package(Threads REQUIRED)
+
+set(RPP_ROOT ${RppRT_DIR})
+add_subdirectory(${ROOT_DIRECTORY}/third_party/rpp_nms_opt
+                 ${CMAKE_BINARY_DIR}/rpp_nms_opt)
 
 link_directories(${RppRT_LIBS})
 set(rpprt_libs RppRT nvonnxparser caffeparser urpp)
@@ -101,10 +109,12 @@ set_target_properties(rpp_yolo_preprocess PROPERTIES
 
 add_library(rpp_yolo_postprocess SHARED
     ${ROOT_DIRECTORY}/rpp/postprocess/rpp_yolo_postprocessor.cpp
+    ${ROOT_DIRECTORY}/rpp/postprocess/rpp_exact_yolo_postprocessor.cpp
 )
 target_include_directories(rpp_yolo_postprocess PUBLIC
     ${RPP_POSTPROCESS_INCLUDE_DIR}
     ${YOLOV5_INCLUDE_DIR}
+    ${ROOT_DIRECTORY}/third_party/rpp_nms_opt/include
     ${RppRT_INCLUDE_DIRS}
     ${OpenCV_INCLUDE_DIRS}
 )
@@ -112,9 +122,14 @@ target_include_directories(rpp_yolo_postprocess PRIVATE
     ${YOLO_PERF_INCLUDE_DIR}
     ${YOLO_UTILS_INCLUDE_DIR}
 )
-target_link_libraries(rpp_yolo_postprocess PUBLIC perf_trace yolov5_utils ${rpprt_libs})
+target_link_libraries(rpp_yolo_postprocess PUBLIC perf_trace yolov5_utils yolov5_rpp_nms_opt ${rpprt_libs} dl)
 set_target_properties(rpp_yolo_postprocess PROPERTIES
     BUILD_RPATH "$ORIGIN;${RppRT_LIBS}"
+)
+add_custom_command(TARGET rpp_yolo_postprocess POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${YOLOV5_RPP_NMS_OPT_KERNEL_OBJECT}"
+            "$<TARGET_FILE_DIR:rpp_yolo_postprocess>/rpp_nms_opt_kernel.o"
 )
 
 add_library(rpp_inference SHARED
@@ -138,6 +153,11 @@ target_include_directories(yolov5_core PUBLIC
     ${YOLOV5_INCLUDE_DIR}
     ${OpenCV_INCLUDE_DIRS}
 )
+target_include_directories(yolov5_core PRIVATE
+    ${RppRT_INCLUDE_DIRS}
+    ${YOLO_PERF_INCLUDE_DIR}
+    ${YOLO_UTILS_INCLUDE_DIR}
+)
 target_link_libraries(yolov5_core PUBLIC
     perf_trace
     rpp_inference
@@ -146,7 +166,6 @@ target_link_libraries(yolov5_core PUBLIC
     yolov5_utils
     ${OpenCV_LIBS}
     ${rpprt_libs}
-    pthread
 )
 set_target_properties(yolov5_core PROPERTIES
     BUILD_RPATH "$ORIGIN;${RppRT_LIBS}"

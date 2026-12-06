@@ -75,11 +75,15 @@ inline void print_summary(const YoloV5StageTimes& times,
                           const std::string& output_path)
 {
     double end_to_end_fps = times.end_to_end_ms > 0.0 ? 1000.0 / times.end_to_end_ms : 0.0;
-    // Report engine execution throughput independently from full-pipeline throughput.
-    double inference_fps = times.inference_ms > 0.0 ? 1000.0 / times.inference_ms : 0.0;
+    double model_fps = times.inference_ms > 0.0 ? 1000.0 / times.inference_ms : 0.0;
+    double accelerator_compute_fps = times.accelerator_compute_ms > 0.0
+        ? 1000.0 / times.accelerator_compute_ms : 0.0;
     double total_ms = times.end_to_end_ms * static_cast<double>(loop_count);
     double input_kib = static_cast<double>(times.input_h2d_bytes) / 1024.0;
     double output_kib = static_cast<double>(times.output_d2h_bytes) / 1024.0;
+    double logical_output_kib = static_cast<double>(times.logical_output_bytes) / 1024.0;
+    double nms_device_ms = std::max(
+        0.0, times.postprocess_ms - times.output_d2h_ms - times.host_parse_ms);
 
     std::cout << std::fixed << std::setprecision(3) << color(kBlue)
               << "\n+------------------------------------------------------------------+\n"
@@ -88,8 +92,10 @@ inline void print_summary(const YoloV5StageTimes& times,
               << color(kBold) << color(kCyan) << "  PERFORMANCE HIGHLIGHTS\n" << color(kReset)
               << color(kBold) << "  End-to-end FPS           : " << color(kGreen)
               << end_to_end_fps << " FPS" << color(kReset) << "\n"
-              << color(kBold) << "  OpenRT inference FPS     : " << color(kGreen)
-              << inference_fps << " FPS" << color(kReset) << "\n"
+              << color(kBold) << "  OpenRT model FPS         : " << color(kGreen)
+              << model_fps << " FPS" << color(kReset) << "\n"
+              << color(kBold) << "  Accelerator compute FPS : " << color(kGreen)
+              << accelerator_compute_fps << " FPS" << color(kReset) << "\n"
               << color(kBold) << "\n  MEASUREMENT DETAILS\n" << color(kReset)
               << "  End-to-end latency       : " << color(kGreen) << times.end_to_end_ms
               << " ms / frame" << color(kReset) << "\n"
@@ -99,9 +105,13 @@ inline void print_summary(const YoloV5StageTimes& times,
               << color(kBold) << "\n  PIPELINE BREAKDOWN (average per frame)\n" << color(kReset)
               << "  Input H2D transfer       : " << times.input_h2d_ms << " ms  (" << input_kib << " KiB)\n"
               << "  Preprocess               : " << times.preprocess_ms << " ms\n"
-              << "  OpenRT inference         : " << times.inference_ms << " ms\n"
-              << "  Postprocess              : " << times.postprocess_ms << " ms\n"
+              << "  OpenRT model             : " << times.inference_ms << " ms\n"
+              << "  Postprocess total        : " << times.postprocess_ms << " ms\n"
+              << "  NMS device               : "
+              << nms_device_ms << " ms\n"
               << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB)\n"
+              << "  Host result processing    : " << times.host_parse_ms << " ms\n"
+              << "  Logical result payload   : " << logical_output_kib << " KiB\n"
               << color(kBold) << "\n  RESULT\n" << color(kReset)
               << "  Visualization            : " << output_path << "\n"
               << color(kBlue) << "+------------------------------------------------------------------+\n" << color(kReset)

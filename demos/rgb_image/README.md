@@ -113,11 +113,12 @@ Postprocess: <ms> ms
 Output D2H: <ms> ms, <bytes> bytes, <KiB> KiB
 All time end to end: <ms> ms (preprocess+inference+postprocess)
 End-to-end FPS: <fps>
-OpenRT inference FPS: <fps>
+OpenRT model FPS: <fps>
+Accelerator compute FPS: <fps>
 Output path: ../output/output_rgb.jpg
 ```
 
-`End-to-end FPS` is calculated from the reported preprocess + inference + postprocess latency. `OpenRT inference FPS` is calculated from the standalone OpenRT engine execution latency. Both are emphasized at the top of the performance report. `Input H2D` and `Output D2H` remain available as separate transfer fields.
+`End-to-end FPS` is calculated from the complete measured pipeline. `OpenRT model FPS` contains model execution only. `Accelerator compute FPS` covers preprocessing, model execution, and device NMS where applicable. All three are emphasized at the top of the report; transfer and host result processing remain separate fields.
 
 The rendered image is saved to `build/output/output_rgb.jpg` by default.
 
@@ -249,11 +250,12 @@ Postprocess: <ms> ms
 Output D2H: <ms> ms, <bytes> bytes, <KiB> KiB
 All time end to end: <ms> ms (preprocess+inference+postprocess)
 End-to-end FPS: <fps>
-OpenRT inference FPS: <fps>
+OpenRT model FPS: <fps>
+Accelerator compute FPS: <fps>
 Output path: ../output/output_rgb.jpg
 ```
 
-`End-to-end FPS` 根据前处理 + 推理 + 后处理耗时计算，`OpenRT inference FPS` 根据单独的 OpenRT engine 执行耗时计算。两项指标会在性能报告顶部重点展示；`Input H2D` 和 `Output D2H` 仍作为独立传输指标打印。
+`End-to-end FPS` 根据完整测量 pipeline 计算；`OpenRT model FPS` 仅包含模型执行；`Accelerator compute FPS` 包含前处理、模型执行以及适用时的设备 NMS。三项指标会在报告顶部重点展示，传输和 host 结果处理保持独立打印。
 
 默认输出图片保存到 `build/output/output_rgb.jpg`。
 

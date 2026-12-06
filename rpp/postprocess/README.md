@@ -8,33 +8,35 @@ This module converts YOLOv5 model output into compact detection records.
 
 ## Responsibilities
 
-- Fuse FP32-to-BF16 conversion, box/score slicing, and NMS in one OpenRT/RppRT engine.
-- Run NMS on RPP without separate per-frame cast and pre-slice submissions.
-- Copy NMS indices and the BF16 box tensor back to host for selected-box restoration.
+- Consume the row-major BF16 output normalized by the OpenRT model engine.
+- Use the application-local RPP optimized NMS for the qualified 8,400-row output contract.
+- Apply exact suppression to the returned compact list and preserve real confidence scores.
+- Use an exact host fallback for larger or classic output heads that did not qualify with the optimized geometry.
 - Restore boxes from letterboxed model coordinates to source coordinates.
 
 ## Output Contract
 
-`RppYoloPostprocessor` assumes the standard YOLOv5 output layout:
+The postprocess layer accepts both supported row contracts:
 
 ```text
 [x, y, w, h, objectness, class_scores...]
+[x, y, w, h, class_scores...]
 ```
 
-Models with a different output layout are outside this release guarantee. Supporting one requires coordinated updates to `YoloV5Config`, postprocess configuration, detection parsing, and product validation.
-
-At 640×640, the validated P5 models produce `[1,25200,85]` and classic P6 models produce `[1,25500,85]`. At 1280×1024, P5 models produce `[1,80640,85]` and P6 models produce `[1,81600,85]`. All four contracts use pixel-space `xywh`, objectness, and 80 COCO class scores.
+The inference engine transposes channel-major `[84,N]` output before postprocessing. Release support still depends on the exact model/shape qualification published in the root README.
 
 ## CPU Boundary
 
-YOLO decode and NMS stay on RPP in the application path. The CPU uses returned NMS indices and BF16 box data only to restore selected boxes for result reporting and OpenCV visualization.
+For the qualified 8,400-row path, filtering and NMS run on RPP and only a fixed compact packet is returned. The exact fallback copies the BF16 rows to host and runs deterministic NMS; the console report exposes this transfer and host result-processing cost.
 
 ## Main API
 
 - `RppYoloPostprocessor::init()`
-  Builds the fused postprocess engine and allocates persistent buffers.
+  Initializes the optimized RPP NMS path and persistent compact-result buffers.
 - `RppYoloPostprocessor::run()`
-  Executes the fused device stage, D2H copy, and host detection parsing.
+  Executes device NMS, compact D2H copy, and exact compact-list parsing.
+- `RppExactYoloPostprocessor`
+  Provides the deterministic fallback for unqualified optimized-NMS output sizes.
 
 ---
 
@@ -48,30 +50,32 @@ YOLO decode and NMS stay on RPP in the application path. The CPU uses returned N
 
 ## 模块职责
 
-- 在一个 OpenRT/RppRT engine 中融合 FP32-to-BF16 转换、box/score 切分和 NMS。
-- 在 RPP 上执行 NMS，避免每帧分别提交 cast 和 pre-slice。
-- 将 NMS 索引和 BF16 box tensor 复制回 host，用于恢复选中的检测框。
+- 消费 OpenRT 模型 engine 已归一化的行优先 BF16 输出。
+- 对通过资格验证的 8,400 行输出合同使用应用内 RPP 优化 NMS。
+- 对返回的紧凑列表执行精确抑制保护，并保留真实置信度。
+- 对未通过优化几何资格验证的更大输出头或经典输出头使用精确 host 回退。
 - 将检测框从 letterbox 后的模型坐标恢复到源图坐标。
 
 ## 输出约束
 
-`RppYoloPostprocessor` 默认使用标准 YOLOv5 输出布局：
+后处理层接受以下两种行合同：
 
 ```text
 [x, y, w, h, objectness, class_scores...]
+[x, y, w, h, class_scores...]
 ```
 
-不同输出布局的模型不属于本次发布保证范围。如需扩展，必须同步更新 `YoloV5Config`、后处理配置、检测结果解析逻辑并重新完成产品验证。
-
-在 640×640 输入下，已验证的 P5 模型输出 `[1,25200,85]`，经典 P6 模型输出 `[1,25500,85]`；在 1280×1024 输入下，P5 模型输出 `[1,80640,85]`，P6 模型输出 `[1,81600,85]`。四种契约均使用像素坐标 `xywh`、objectness 和 80 个 COCO 类别分数。
+推理 engine 会在后处理前转置通道优先的 `[84,N]` 输出。发布支持范围仍以根 README 中完成资格验证的具体模型和尺寸为准。
 
 ## CPU 边界
 
-应用执行路径中，YOLO decode 和 NMS 保持在 RPP 上执行。CPU 仅使用返回的 NMS indices 和 BF16 box 数据恢复选中的检测框，用于结果报告和 OpenCV 可视化。
+对通过资格验证的 8,400 行路径，过滤和 NMS 在 RPP 上执行，仅回传固定的紧凑结果包。精确回退会将 BF16 行数据复制到 host 并执行确定性 NMS；控制台报告会明确展示传输和 host 结果处理开销。
 
 ## 主要 API
 
 - `RppYoloPostprocessor::init()`
-  构建融合后处理 engine 并分配持久 buffer。
+  初始化优化 RPP NMS 路径和持久紧凑结果 buffer。
 - `RppYoloPostprocessor::run()`
-  执行融合 device 阶段、D2H copy 和 host 检测解析。
+  执行设备 NMS、紧凑 D2H copy 和精确紧凑列表解析。
+- `RppExactYoloPostprocessor`
+  为未通过优化 NMS 输出尺寸资格验证的合同提供确定性回退。
