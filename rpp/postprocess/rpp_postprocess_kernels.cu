@@ -93,6 +93,7 @@ __global__ void compact_yolo_nms_results_kernel(
     int class_count,
     int has_box_confidence,
     int select_best_class,
+    int rows_are_gathered,
     int index_tuple_size,
     int output_capacity,
     float letterbox_scale,
@@ -119,8 +120,10 @@ __global__ void compact_yolo_nms_results_kernel(
     const short valid = static_cast<short>(active & valid_class & valid_row);
     int safe_class_id = rpp_min(rpp_max(indexed_class_id, 0), class_count - 1);
     const int safe_row_index = rpp_min(rpp_max(row_index, 0), output_rows - 1);
-
-    const std::uint16_t* row = rows + safe_row_index * output_dimensions;
+    const int row_slot = rpp_select(
+        safe_row_index, safe_output_index,
+        static_cast<short>(rows_are_gathered != 0));
+    const std::uint16_t* row = rows + row_slot * output_dimensions;
     FloatBits converted;
     converted.bits = static_cast<std::uint32_t>(row[0]) << 16U;
     const float center_x = converted.value;
@@ -217,6 +220,7 @@ void launch_compact_yolo_nms_results(rtStream_t stream,
                                      int class_count,
                                      bool has_box_confidence,
                                      bool select_best_class,
+                                     bool rows_are_gathered,
                                      int index_tuple_size,
                                      int output_capacity,
                                      float letterbox_scale,
@@ -239,6 +243,7 @@ void launch_compact_yolo_nms_results(rtStream_t stream,
         class_count,
         has_box_confidence ? 1 : 0,
         select_best_class ? 1 : 0,
+        rows_are_gathered ? 1 : 0,
         index_tuple_size,
         output_capacity,
         letterbox_scale,

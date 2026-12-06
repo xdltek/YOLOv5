@@ -27,6 +27,9 @@ public:
              RppPostprocessProfile* profile = nullptr,
              const std::vector<const void*>& split_dfl_outputs = {});
 
+    /** @brief Return true when postprocessing allocates SRAM only during run(). */
+    bool usesTemporarySram() const { return !owns_persistent_sram_; }
+
 private:
     bool buildSdkNmsEngine();
     bool allocateDeviceResources();
@@ -48,7 +51,7 @@ private:
     int input_index_ = -1;
     int dfl_boxes_index_ = -1;
     int dfl_class_indices_[3] = {-1, -1, -1};
-    int normalized_rows_index_ = -1;
+    int gathered_rows_index_ = -1;
     int selected_indices_index_ = -1;
     int selected_count_index_ = -1;
     int selected_index_tuple_size_ = 3;
@@ -61,7 +64,7 @@ private:
     void* selected_count_device_ = nullptr;
     void* compact_device_ = nullptr;
     void* compact_sram_ = nullptr;
-    void* normalized_rows_device_ = nullptr;
+    void* gathered_rows_device_ = nullptr;
     void* dfl_boxes_device_ = nullptr;
     std::size_t selected_indices_offset_ = 0U;
     std::size_t selected_count_offset_ = 0U;
@@ -73,7 +76,7 @@ private:
     std::size_t compact_sram_offset_ = 0U;
     std::size_t compact_sram_bytes_ = 0U;
     std::size_t raw_rows_bytes_ = 0U;
-    std::size_t normalized_rows_bytes_ = 0U;
+    std::size_t gathered_rows_bytes_ = 0U;
     std::size_t dfl_decode_sram_bytes_ = 0U;
     std::size_t dfl_boxes_bytes_ = 0U;
     int normalized_output_dimensions_ = 0;
@@ -81,6 +84,8 @@ private:
     bool reduce_classes_for_nms_ = false;
 
     rtEvent_t post_start_event_ = nullptr;
+    rtEvent_t decode_end_event_ = nullptr;
+    rtEvent_t nms_end_event_ = nullptr;
     rtEvent_t post_end_event_ = nullptr;
     rtEvent_t d2h_start_event_ = nullptr;
     rtEvent_t d2h_end_event_ = nullptr;

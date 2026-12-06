@@ -11,15 +11,15 @@ This module wraps OpenRT on RPP inference for the validated classic YOLOv5 n/s/m
 - Parse the ONNX model.
 - Build the OpenRT on RPP execution engine on the first run, then safely validate and reuse its cache when supported by the installed SDK.
 - Own model input and output binding buffers.
-- Execute synchronous inference.
+- Enqueue inference and adaptive output assembly on the pipeline stream.
 - Expose model input shape, output shape, and tensor data types to the pipeline.
 
 ## Main API
 
 - `RppInferEngine::init()`
   Builds the inference engine and allocates bindings.
-- `RppInferEngine::execute()`
-  Runs one inference pass using the current input binding.
+- `RppInferEngine::enqueue()`
+  Appends one inference pass to the supplied RPP stream using the current bindings.
 - `RppInferEngine::getInputDeviceBuffer()`
   Returns the device buffer consumed by preprocessing.
 - `RppInferEngine::getOutputDeviceBuffer()`
@@ -54,15 +54,15 @@ The cache is stored under `<model-directory>/.engine_cache/`. Its key includes O
 - 解析 ONNX 模型。
 - 首次运行时构建 OpenRT on RPP 执行 engine；后续在本机 SDK 支持时安全验证并复用缓存。
 - 管理模型输入和输出 binding buffer。
-- 执行同步推理。
+- 在 pipeline 执行流上提交推理和自适应输出拼接。
 - 向 pipeline 暴露模型输入尺寸、输出尺寸和 tensor 数据类型。
 
 ## 主要 API
 
 - `RppInferEngine::init()`
   构建推理 engine 并分配 binding。
-- `RppInferEngine::execute()`
-  使用当前输入 binding 执行一次推理。
+- `RppInferEngine::enqueue()`
+  使用当前 binding 将一次推理提交到指定 RPP stream。
 - `RppInferEngine::getInputDeviceBuffer()`
   返回前处理写入的 device buffer。
 - `RppInferEngine::getOutputDeviceBuffer()`

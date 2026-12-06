@@ -4,14 +4,12 @@
 #include "perf_trace_session.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 
 namespace
 {
-using ProfileClock = std::chrono::high_resolution_clock;
 constexpr size_t kSafeSramBudgetBytes = 22U * 1024U * 1024U;
 
 /**
@@ -41,15 +39,6 @@ bool check_rt(rtError_t status, const char* what)
 }
 
 /**
- * @brief Measure elapsed milliseconds from a saved timestamp to now.
- * @param start Timestamp captured before a measured stage.
- */
-double elapsed_ms(ProfileClock::time_point start)
-{
-    return std::chrono::duration<double, std::milli>(ProfileClock::now() - start).count();
-}
-
-/**
  * @brief Clear an optional preprocessing profile before filling current-run timings.
  * @param profile Optional profile object owned by the caller.
  */
@@ -67,6 +56,11 @@ void reset_profile(RppPreprocessProfile* profile)
  */
 RppYoloPreprocessor::~RppYoloPreprocessor()
 {
+    if (run_stream_ != nullptr) rtStreamSynchronize(run_stream_);
+    if (h2d_start_event_ != nullptr) rtEventDestroy(h2d_start_event_);
+    if (h2d_end_event_ != nullptr) rtEventDestroy(h2d_end_event_);
+    if (preprocess_start_event_ != nullptr) rtEventDestroy(preprocess_start_event_);
+    if (preprocess_end_event_ != nullptr) rtEventDestroy(preprocess_end_event_);
     if (run_stream_ != nullptr) {
         rtStreamDestroy(run_stream_);
         run_stream_ = nullptr;
@@ -119,6 +113,17 @@ bool RppYoloPreprocessor::init(int max_input_width, int max_input_height, int mo
     if (run_stream_ == nullptr && !check_rt(rtStreamCreate(&run_stream_), "rtStreamCreate preprocess")) {
         return false;
     }
+    if (h2d_start_event_ == nullptr &&
+        (!check_rt(rtEventCreateWithFlags(&h2d_start_event_, rtEventEnableTiming),
+                   "rtEventCreateWithFlags preprocess H2D start") ||
+         !check_rt(rtEventCreateWithFlags(&h2d_end_event_, rtEventEnableTiming),
+                   "rtEventCreateWithFlags preprocess H2D end") ||
+         !check_rt(rtEventCreateWithFlags(&preprocess_start_event_, rtEventEnableTiming),
+                   "rtEventCreateWithFlags preprocess start") ||
+         !check_rt(rtEventCreateWithFlags(&preprocess_end_event_, rtEventEnableTiming),
+                   "rtEventCreateWithFlags preprocess end"))) {
+        return false;
+    }
     return true;
 }
 
@@ -147,17 +152,14 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
 
     // Stage host input once in reusable device DDR. All remaining copies are device-internal.
     void* device_input = nullptr;
-    auto stage_start = ProfileClock::now();
     if (!copyHostInputToDevice(input, run_stream, &device_input)) {
         return false;
     }
     if (profile != nullptr) {
-        profile->host_to_device_ms = input.memory_type == PreprocessMemoryType::Host ? elapsed_ms(stage_start) : 0.0;
         profile->host_to_device_bytes = input.memory_type == PreprocessMemoryType::Host ?
                                         rpp_preprocess_input_bytes(input.format, input.width, input.height) :
                                         0U;
     }
-    auto preprocess_start = ProfileClock::now();
 
     // Allocate SRAM workspace once and reuse it across independent preprocessing calls.
     size_t input_bytes = rpp_preprocess_input_bytes(input.format, input.width, input.height);
@@ -201,7 +203,10 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
 
     // Queue the complete preprocessing stage directly on one stream. This remains a plain
     // preprocess -> OpenRT inference -> postprocess pipeline and does not use graph capture.
-    stage_start = ProfileClock::now();
+    if (!check_rt(rtEventRecord(preprocess_start_event_, run_stream),
+                  "rtEventRecord preprocess start")) {
+        return false;
+    }
     if (!check_rt(rtMemcpyAsync(input_sram_,
                                 device_input,
                                 input_bytes,
@@ -258,14 +263,29 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
             return false;
         }
     }
-    if (!check_rt(rtStreamSynchronize(run_stream), "rtStreamSynchronize preprocess")) {
+    if (!check_rt(rtEventRecord(preprocess_end_event_, run_stream),
+                  "rtEventRecord preprocess end") ||
+        !check_rt(rtEventSynchronize(preprocess_end_event_),
+                  "rtEventSynchronize preprocess end")) {
         return false;
     }
     if (profile != nullptr) {
-        profile->resize_normalize_ms = elapsed_ms(stage_start);
-    }
-    if (profile != nullptr) {
-        profile->total_ms = elapsed_ms(preprocess_start);
+        float preprocess_ms = 0.0F;
+        if (!check_rt(rtEventElapsedTime(&preprocess_ms, preprocess_start_event_,
+                                         preprocess_end_event_),
+                      "rtEventElapsedTime preprocess")) {
+            return false;
+        }
+        profile->resize_normalize_ms = preprocess_ms;
+        profile->total_ms = preprocess_ms;
+        if (input.memory_type == PreprocessMemoryType::Host) {
+            float h2d_ms = 0.0F;
+            if (!check_rt(rtEventElapsedTime(&h2d_ms, h2d_start_event_, h2d_end_event_),
+                          "rtEventElapsedTime preprocess H2D")) {
+                return false;
+            }
+            profile->host_to_device_ms = h2d_ms;
+        }
     }
     return true;
 }
@@ -377,13 +397,16 @@ bool RppYoloPreprocessor::copyHostInputToDevice(const PreprocessInput& input,
         return false;
     }
     std::memcpy(host_input_pinned_, input.data, required);
-    if (!check_rt(rtMemcpyAsync(host_input_device_,
+    if (!check_rt(rtEventRecord(h2d_start_event_, stream),
+                  "rtEventRecord preprocess H2D start") ||
+        !check_rt(rtMemcpyAsync(host_input_device_,
                                 host_input_pinned_,
                                 required,
                                 rtMemcpyHostToDevice,
                                 stream),
                   "rtMemcpyAsync preprocess H2D") ||
-        !check_rt(rtStreamSynchronize(stream), "rtStreamSynchronize preprocess H2D")) {
+        !check_rt(rtEventRecord(h2d_end_event_, stream),
+                  "rtEventRecord preprocess H2D end")) {
         return false;
     }
     *device_input = host_input_device_;

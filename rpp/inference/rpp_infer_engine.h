@@ -7,6 +7,8 @@
 
 #include "rpp_buffer_manager.h"
 
+#include <rpp_runtime.h>
+
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -72,15 +74,15 @@ public:
     std::vector<const void*> getPlanarDflOutputDeviceBuffers() const;
 
     /**
-     * @brief Execute the runtime context synchronously with current device bindings.
+     * @brief Enqueue the runtime context and any adaptive output assembly on one stream.
      */
-    bool execute();
+    bool enqueue(rtStream_t stream);
 
 private:
     /**
-     * @brief Run synchronous inference on the current execution context.
+     * @brief Queue inference and adaptive output assembly on the supplied stream.
      */
-    bool executeContext();
+    bool enqueueContext(rtStream_t stream);
 
     std::unique_ptr<infer1::IRuntime> runtime_ptr_ {nullptr};
     std::shared_ptr<infer1::IEngine> engine_ptr_ {nullptr};

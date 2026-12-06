@@ -76,6 +76,7 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
     infer1::ITensor* boxes_tensor = nullptr;
     infer1::ITensor* scores_tensor = nullptr;
     infer1::ITensor* objectness_tensor = nullptr;
+    infer1::ITensor* normalized_rows_tensor = nullptr;
     if (config_.has_dfl_logits) {
         const infer1::TensorFormats linear =
             1U << static_cast<int>(infer1::TensorFormat::kLINEAR);
@@ -135,8 +136,7 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
         normalized->setOutputType(0, infer1::DataType::kBF);
         normalized->getOutput(0)->setType(infer1::DataType::kBF);
         normalized->getOutput(0)->setAllowedFormats(linear);
-        normalized->getOutput(0)->setName("post_normalized_rows");
-        network->markOutput(*normalized->getOutput(0));
+        normalized_rows_tensor = normalized->getOutput(0);
     }
     else {
         infer1::Dims rows_dims{};
@@ -146,6 +146,7 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
         infer1::ITensor* rows = network->addInput(
             "yolo_rows", infer1::DataType::kBF, rows_dims);
         if (rows == nullptr) return false;
+        normalized_rows_tensor = rows;
         infer1::Dims start{};
         start.nbDims = 2;
         start.d[0] = 0;
@@ -248,9 +249,60 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
     nms->setOutputType(1, infer1::DataType::kINT32);
     nms->setHasBoxConfidence(false);
     nms->setIsAgnostic(config_.agnostic && !reduce_classes_for_nms_);
-    nms->getOutput(0)->setName("post_selected_indices");
+    if (normalized_rows_tensor == nullptr) return false;
+
+    infer1::ITensor* exported_indices = nms->getOutput(0);
+    infer1::ITensor* exported_rows = nullptr;
+    if (config_.has_dfl_logits) {
+        // The YOLOv5u normalized tensor is produced inside this engine, so the
+        // SDK can safely gather the bounded NMS prefix without a full DDR->SRAM
+        // copy. Keep the classic multi-binding DDR path unchanged because the
+        // current SDK Gather implementation does not preserve those rows.
+        infer1::Dims prefix_start{};
+        prefix_start.nbDims = 2;
+        prefix_start.d[0] = 0;
+        prefix_start.d[1] = 0;
+        infer1::Dims prefix_size{};
+        prefix_size.nbDims = 2;
+        prefix_size.d[0] = config_.max_output_boxes;
+        prefix_size.d[1] = 2;
+        infer1::Dims prefix_stride{};
+        prefix_stride.nbDims = 2;
+        prefix_stride.d[0] = 1;
+        prefix_stride.d[1] = 1;
+        infer1::ISliceLayer* selected_prefix = network->addSlice(
+            *nms->getOutput(0), prefix_start, prefix_size, prefix_stride);
+        if (selected_prefix == nullptr) return false;
+        exported_indices = selected_prefix->getOutput(0);
+
+        infer1::Dims row_start = prefix_start;
+        row_start.d[1] = 1;
+        infer1::Dims row_size = prefix_size;
+        row_size.d[1] = 1;
+        infer1::ISliceLayer* selected_rows = network->addSlice(
+            *exported_indices, row_start, row_size, prefix_stride);
+        if (selected_rows == nullptr) return false;
+        infer1::IShuffleLayer* flatten_rows =
+            network->addShuffle(*selected_rows->getOutput(0));
+        if (flatten_rows == nullptr) return false;
+        infer1::Dims flat_rows_dims{};
+        flat_rows_dims.nbDims = 1;
+        flat_rows_dims.d[0] = config_.max_output_boxes;
+        flatten_rows->setReshapeDimensions(flat_rows_dims);
+        infer1::IGatherLayer* gathered_rows = network->addGather(
+            *normalized_rows_tensor, *flatten_rows->getOutput(0), 0);
+        if (gathered_rows == nullptr) return false;
+        gathered_rows->setPrecision(infer1::DataType::kBF);
+        gathered_rows->setOutputType(0, infer1::DataType::kBF);
+        gathered_rows->getOutput(0)->setType(infer1::DataType::kBF);
+        exported_rows = gathered_rows->getOutput(0);
+        exported_rows->setName("post_selected_rows");
+    }
+
+    exported_indices->setName("post_selected_indices");
     nms->getOutput(1)->setName("post_selected_count");
-    network->markOutput(*nms->getOutput(0));
+    network->markOutput(*exported_indices);
+    if (exported_rows != nullptr) network->markOutput(*exported_rows);
     network->markOutput(*nms->getOutput(1));
 
     builder->setMaxBatchSize(1);
@@ -274,28 +326,30 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
         dfl_class_indices_[0] = device_engine_->getBindingIndex("dfl_classes_8");
         dfl_class_indices_[1] = device_engine_->getBindingIndex("dfl_classes_16");
         dfl_class_indices_[2] = device_engine_->getBindingIndex("dfl_classes_32");
-        normalized_rows_index_ =
-            device_engine_->getBindingIndex("post_normalized_rows");
     }
     else {
         input_index_ = device_engine_->getBindingIndex("yolo_rows");
     }
     selected_indices_index_ = device_engine_->getBindingIndex("post_selected_indices");
+    gathered_rows_index_ = config_.has_dfl_logits
+        ? device_engine_->getBindingIndex("post_selected_rows")
+        : -1;
     selected_count_index_ = device_engine_->getBindingIndex("post_selected_count");
     const bool valid_inputs = config_.has_dfl_logits
         ? dfl_boxes_index_ >= 0 && dfl_class_indices_[0] >= 0 &&
-          dfl_class_indices_[1] >= 0 && dfl_class_indices_[2] >= 0 &&
-          normalized_rows_index_ >= 0
+          dfl_class_indices_[1] >= 0 && dfl_class_indices_[2] >= 0
         : input_index_ >= 0;
     if (!valid_inputs || selected_indices_index_ < 0 ||
+        (config_.has_dfl_logits && gathered_rows_index_ < 0) ||
         selected_count_index_ < 0) {
         return false;
     }
     const infer1::Dims indices_dims =
         device_engine_->getBindingDimensions(selected_indices_index_);
+    const infer1::Dims count_dims =
+        device_engine_->getBindingDimensions(selected_count_index_);
     selected_indices_elements_ = dims_volume(indices_dims);
-    selected_count_elements_ = dims_volume(
-        device_engine_->getBindingDimensions(selected_count_index_));
+    selected_count_elements_ = dims_volume(count_dims);
     if (indices_dims.nbDims > 0) {
         const int tuple = indices_dims.d[indices_dims.nbDims - 1];
         if (tuple == 2 || tuple == 3) selected_index_tuple_size_ = tuple;
@@ -317,10 +371,14 @@ bool RppExactYoloPostprocessor::allocateDeviceResources()
         sizeof(std::uint32_t) + static_cast<std::size_t>(config_.max_output_boxes) *
                                     6U * sizeof(float),
         kAlignment);
-    normalized_rows_bytes_ = static_cast<std::size_t>(config_.output_rows) *
-                       static_cast<std::size_t>(normalized_output_dimensions_) *
-                       sizeof(std::uint16_t);
-    rows_sram_bytes_ = normalized_rows_bytes_;
+    gathered_rows_bytes_ = static_cast<std::size_t>(config_.max_output_boxes) *
+                           static_cast<std::size_t>(normalized_output_dimensions_) *
+                           sizeof(std::uint16_t);
+    rows_sram_bytes_ = config_.has_dfl_logits
+        ? gathered_rows_bytes_
+        : static_cast<std::size_t>(config_.output_rows) *
+              static_cast<std::size_t>(normalized_output_dimensions_) *
+              sizeof(std::uint16_t);
     indices_sram_offset_ = align_up(rows_sram_bytes_, kAlignment);
     count_sram_offset_ = align_up(indices_sram_offset_ + indices_bytes, kAlignment);
     compact_sram_offset_ = align_up(count_sram_offset_ + count_bytes, kAlignment);
@@ -336,7 +394,7 @@ bool RppExactYoloPostprocessor::allocateDeviceResources()
         dfl_decode_sram_bytes_ = align_up(raw_rows_bytes_, kAlignment) +
                                  dfl_boxes_bytes_;
         if (dfl_decode_sram_bytes_ > kSramBudget ||
-            rtMalloc(&normalized_rows_device_, normalized_rows_bytes_) != rtSuccess ||
+            rtMalloc(&gathered_rows_device_, gathered_rows_bytes_) != rtSuccess ||
             rtMalloc(&dfl_boxes_device_, dfl_boxes_bytes_) != rtSuccess) {
             return false;
         }
@@ -347,9 +405,11 @@ bool RppExactYoloPostprocessor::allocateDeviceResources()
         rtHostAlloc(&host_packet_, compact_packet_bytes_, 0U) != rtSuccess) {
         return false;
     }
-    // Keep the small-resolution workspace resident. Larger profiles release
-    // SRAM between stages so preprocessing and inference retain the full budget.
-    owns_persistent_sram_ = config_.input_width <= 640 && config_.input_height <= 640;
+    // The gathered YOLOv5u workspace is only K rows and can remain resident at
+    // every resolution. Classic profiles still retain the full output tensor,
+    // so only their 640x640 workspace can safely coexist with inference.
+    owns_persistent_sram_ = config_.has_dfl_logits ||
+        (config_.input_width <= 640 && config_.input_height <= 640);
     if (owns_persistent_sram_ &&
         rtMallocSram(&compact_sram_, compact_sram_bytes_) != rtSuccess) {
         return false;
@@ -386,6 +446,8 @@ bool RppExactYoloPostprocessor::init(const RppYoloPostprocessConfig& config)
     }
     if (rtStreamCreate(&run_stream_) != rtSuccess ||
         rtEventCreateWithFlags(&post_start_event_, rtEventEnableTiming) != rtSuccess ||
+        rtEventCreateWithFlags(&decode_end_event_, rtEventEnableTiming) != rtSuccess ||
+        rtEventCreateWithFlags(&nms_end_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&post_end_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&d2h_start_event_, rtEventEnableTiming) != rtSuccess ||
         rtEventCreateWithFlags(&d2h_end_event_, rtEventEnableTiming) != rtSuccess) {
@@ -470,11 +532,11 @@ bool RppExactYoloPostprocessor::runDevice(
     rtStream_t run_stream = stream != nullptr ? stream : run_stream_;
     if (run_stream == nullptr) return false;
 
-    const void* normalized_output = yolo_output_device;
     const void* dfl_boxes = nullptr;
     if (rtEventRecord(post_start_event_, run_stream) != rtSuccess) return false;
     if (config_.has_dfl_logits &&
         !decodeDflOnRpp(split_dfl_outputs, run_stream, &dfl_boxes)) return false;
+    if (rtEventRecord(decode_end_event_, run_stream) != rtSuccess) return false;
 
     std::vector<void*> bindings(
         static_cast<std::size_t>(device_engine_->getNbBindings()), nullptr);
@@ -486,21 +548,23 @@ bool RppExactYoloPostprocessor::runDevice(
                 const_cast<void*>(split_dfl_outputs[
                     static_cast<std::size_t>(scale) * 2U + 1U]);
         }
-        bindings[static_cast<std::size_t>(normalized_rows_index_)] =
-            normalized_rows_device_;
-        normalized_output = normalized_rows_device_;
     }
     else {
         bindings[static_cast<std::size_t>(input_index_)] =
-            const_cast<void*>(normalized_output);
+            const_cast<void*>(yolo_output_device);
     }
     bindings[static_cast<std::size_t>(selected_indices_index_)] =
         selected_indices_device_;
+    if (config_.has_dfl_logits) {
+        bindings[static_cast<std::size_t>(gathered_rows_index_)] =
+            gathered_rows_device_;
+    }
     bindings[static_cast<std::size_t>(selected_count_index_)] =
         selected_count_device_;
 
     if (!device_context_->enqueue(1, bindings.data(), run_stream, nullptr) ||
-        rtStreamSynchronize(run_stream) != rtSuccess) {
+        rtEventRecord(nms_end_event_, run_stream) != rtSuccess ||
+        rtEventSynchronize(nms_end_event_) != rtSuccess) {
         return false;
     }
 
@@ -517,8 +581,11 @@ bool RppExactYoloPostprocessor::runDevice(
     void* indices_sram = sram_base + indices_sram_offset_;
     void* count_sram = sram_base + count_sram_offset_;
     void* compact_sram = sram_base + compact_sram_offset_;
+    const void* compact_rows = config_.has_dfl_logits
+        ? gathered_rows_device_
+        : yolo_output_device;
     const bool compact_ok =
-        rtMemcpyAsync(sram, normalized_output, rows_sram_bytes_,
+        rtMemcpyAsync(sram, compact_rows, rows_sram_bytes_,
                       rtMemcpyDeviceToSram, run_stream) == rtSuccess &&
         rtMemcpyAsync(indices_sram, selected_indices_device_, indices_bytes,
                       rtMemcpyDeviceToSram, run_stream) == rtSuccess &&
@@ -529,6 +596,7 @@ bool RppExactYoloPostprocessor::runDevice(
             run_stream, sram, indices_sram, count_sram, compact_sram,
             config_.output_rows, normalized_output_dimensions_, config_.class_count,
             config_.has_box_confidence, reduce_classes_for_nms_,
+            config_.has_dfl_logits,
             selected_index_tuple_size_,
             config_.max_output_boxes,
             letterbox.scale,
@@ -548,6 +616,17 @@ bool RppExactYoloPostprocessor::runDevice(
     float device_ms = 0.0F;
     if (rtEventElapsedTime(&device_ms, post_start_event_, post_end_event_) !=
         rtSuccess) {
+        return false;
+    }
+    float decode_ms = 0.0F;
+    float sdk_nms_ms = 0.0F;
+    float compact_ms = 0.0F;
+    if (rtEventElapsedTime(&decode_ms, post_start_event_, decode_end_event_) !=
+            rtSuccess ||
+        rtEventElapsedTime(&sdk_nms_ms, decode_end_event_, nms_end_event_) !=
+            rtSuccess ||
+        rtEventElapsedTime(&compact_ms, nms_end_event_, post_end_event_) !=
+            rtSuccess) {
         return false;
     }
 
@@ -571,8 +650,9 @@ bool RppExactYoloPostprocessor::runDevice(
     const auto parse_start = std::chrono::steady_clock::now();
     const auto* count = static_cast<const std::uint32_t*>(host_packet_);
     const auto* records = reinterpret_cast<const float*>(count + 1);
-    const int selected = std::min<int>(
-        static_cast<int>(count[0]), config_.max_output_boxes);
+    const std::uint32_t selected_count = std::min<std::uint32_t>(
+        count[0], static_cast<std::uint32_t>(config_.max_output_boxes));
+    const int selected = static_cast<int>(selected_count);
     detections.reserve(static_cast<std::size_t>(selected));
     for (int index = 0; index < selected; ++index) {
         const float* record = records + static_cast<std::size_t>(index) * 6U;
@@ -590,6 +670,9 @@ bool RppExactYoloPostprocessor::runDevice(
         std::chrono::steady_clock::now() - parse_start).count();
     if (profile != nullptr) {
         profile->nms_device_ms = static_cast<double>(device_ms);
+        profile->dfl_decode_device_ms = static_cast<double>(decode_ms);
+        profile->sdk_nms_device_ms = static_cast<double>(sdk_nms_ms);
+        profile->compact_device_ms = static_cast<double>(compact_ms);
         profile->device_to_host_device_ms = static_cast<double>(d2h_ms);
         profile->host_parse_ms = parse_ms;
         profile->device_total_ms = static_cast<double>(device_ms + d2h_ms);
@@ -606,19 +689,21 @@ void RppExactYoloPostprocessor::releaseResources()
     device_context_.reset();
     device_engine_.reset();
     if (post_start_event_) rtEventDestroy(post_start_event_);
+    if (decode_end_event_) rtEventDestroy(decode_end_event_);
+    if (nms_end_event_) rtEventDestroy(nms_end_event_);
     if (post_end_event_) rtEventDestroy(post_end_event_);
     if (d2h_start_event_) rtEventDestroy(d2h_start_event_);
     if (d2h_end_event_) rtEventDestroy(d2h_end_event_);
-    post_start_event_ = post_end_event_ = nullptr;
+    post_start_event_ = decode_end_event_ = nms_end_event_ = post_end_event_ = nullptr;
     d2h_start_event_ = d2h_end_event_ = nullptr;
     if (device_packet_) rtFree(device_packet_);
     if (compact_device_) rtFree(compact_device_);
-    if (normalized_rows_device_) rtFree(normalized_rows_device_);
+    if (gathered_rows_device_) rtFree(gathered_rows_device_);
     if (dfl_boxes_device_) rtFree(dfl_boxes_device_);
     if (compact_sram_) rtFreeSram(compact_sram_);
     if (host_packet_) rtFreeHost(host_packet_);
     device_packet_ = compact_device_ = compact_sram_ = host_packet_ = nullptr;
-    normalized_rows_device_ = nullptr;
+    gathered_rows_device_ = nullptr;
     dfl_boxes_device_ = nullptr;
     selected_indices_device_ = selected_count_device_ = nullptr;
     selected_indices_offset_ = selected_count_offset_ = 0U;
@@ -627,7 +712,8 @@ void RppExactYoloPostprocessor::releaseResources()
     rows_sram_bytes_ = 0U;
     indices_sram_offset_ = count_sram_offset_ = compact_sram_offset_ = 0U;
     compact_sram_bytes_ = 0U;
-    raw_rows_bytes_ = normalized_rows_bytes_ = dfl_decode_sram_bytes_ = 0U;
+    raw_rows_bytes_ = gathered_rows_bytes_ = 0U;
+    dfl_decode_sram_bytes_ = 0U;
     dfl_boxes_bytes_ = 0U;
     normalized_output_dimensions_ = 0;
     owns_persistent_sram_ = false;
@@ -635,7 +721,7 @@ void RppExactYoloPostprocessor::releaseResources()
     if (run_stream_) rtStreamDestroy(run_stream_);
     run_stream_ = nullptr;
     input_index_ = -1;
-    dfl_boxes_index_ = normalized_rows_index_ = -1;
+    dfl_boxes_index_ = gathered_rows_index_ = -1;
     dfl_class_indices_[0] = dfl_class_indices_[1] = dfl_class_indices_[2] = -1;
     selected_indices_index_ = selected_count_index_ = -1;
     selected_indices_elements_ = selected_count_elements_ = 0;

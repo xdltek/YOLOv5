@@ -38,6 +38,7 @@ constexpr const char* kPerfTraceDir = "../trace";
 YoloV5StageTimes average_times(const YoloV5StageTimes& total, int count)
 {
     YoloV5StageTimes average;
+    average.dfl_timing = total.dfl_timing;
     // Keep count validation local so callers can safely pass the requested loop count.
     double scale = count > 0 ? 1.0 / static_cast<double>(count) : 1.0;
     // Timing fields are accumulated as doubles and scaled into per-frame averages.
@@ -49,8 +50,12 @@ YoloV5StageTimes average_times(const YoloV5StageTimes& total, int count)
     average.preprocess_ms = total.preprocess_ms * scale;
     average.inference_ms = total.inference_ms * scale;
     average.postprocess_ms = total.postprocess_ms * scale;
+    average.postprocess_decode_ms = total.postprocess_decode_ms * scale;
+    average.postprocess_nms_ms = total.postprocess_nms_ms * scale;
+    average.postprocess_compact_ms = total.postprocess_compact_ms * scale;
     average.accelerator_compute_ms = total.accelerator_compute_ms * scale;
     average.host_parse_ms = total.host_parse_ms * scale;
+    average.host_overhead_ms = total.host_overhead_ms * scale;
     average.logical_output_bytes = count > 0 ? total.logical_output_bytes / static_cast<size_t>(count) : total.logical_output_bytes;
     average.end_to_end_ms = total.end_to_end_ms * scale;
     return average;
@@ -170,6 +175,7 @@ int main(int argc, char** argv)
         if (!pipeline.runRgb(frame, output, &loop_times)) {
             return EXIT_FAILURE;
         }
+        total_times.dfl_timing = loop_times.dfl_timing;
         total_times.input_h2d_ms += loop_times.input_h2d_ms;
         total_times.input_h2d_bytes += loop_times.input_h2d_bytes;
         total_times.output_d2h_ms += loop_times.output_d2h_ms;
@@ -177,8 +183,12 @@ int main(int argc, char** argv)
         total_times.preprocess_ms += loop_times.preprocess_ms;
         total_times.inference_ms += loop_times.inference_ms;
         total_times.postprocess_ms += loop_times.postprocess_ms;
+        total_times.postprocess_decode_ms += loop_times.postprocess_decode_ms;
+        total_times.postprocess_nms_ms += loop_times.postprocess_nms_ms;
+        total_times.postprocess_compact_ms += loop_times.postprocess_compact_ms;
         total_times.accelerator_compute_ms += loop_times.accelerator_compute_ms;
         total_times.host_parse_ms += loop_times.host_parse_ms;
+        total_times.host_overhead_ms += loop_times.host_overhead_ms;
         total_times.logical_output_bytes += loop_times.logical_output_bytes;
         total_times.end_to_end_ms += loop_times.end_to_end_ms;
         demo_reporter::print_progress(i + 1, repeat_count, progress_start);

@@ -532,7 +532,7 @@ bool RppInferEngine::init()
                   << std::endl;
     }
 
-    // Create the execution context used by execute().
+    // Create the execution context used by enqueue().
     context_ptr_.reset(engine_ptr_->createExecutionContext());
     return context_ptr_ != nullptr;
 }
@@ -568,17 +568,17 @@ std::vector<const void*> RppInferEngine::getPlanarDflOutputDeviceBuffers() const
 }
 
 /**
- * @brief Execute one synchronous model inference using current device bindings.
+ * @brief Queue one model inference and adaptive output assembly on one stream.
  */
-bool RppInferEngine::executeContext()
+bool RppInferEngine::enqueueContext(rtStream_t stream)
 {
-    // Synchronous execution is the inference timing region reported by the applications.
-    if (context_ptr_ == nullptr || buffer_ptr_ == nullptr) {
+    if (context_ptr_ == nullptr || buffer_ptr_ == nullptr || stream == nullptr) {
         sample::LOG_ERROR() << "RPP inference engine has not been initialized." << std::endl;
         return false;
     }
 
-    bool ok = context_ptr_->execute(1, buffer_ptr_->getDeviceBindings().data());
+    bool ok = context_ptr_->enqueue(
+        1, buffer_ptr_->getDeviceBindings().data(), stream, nullptr);
     if (!ok) {
         sample::LOG_ERROR() << "do inference failed." << std::endl;
         return false;
@@ -591,8 +591,8 @@ bool RppInferEngine::executeContext()
         for (std::size_t index = 0; index < output_names_.size(); ++index) {
             const void* source = buffer_ptr_->getDeviceBuffer(output_names_[index]);
             if (source == nullptr ||
-                rtMemcpy(destination + offset, source, output_bytes_[index],
-                         rtMemcpyDeviceToDevice) != rtError_t::rtSuccess) {
+                rtMemcpyAsync(destination + offset, source, output_bytes_[index],
+                              rtMemcpyDeviceToDevice, stream) != rtError_t::rtSuccess) {
                 sample::LOG_ERROR() << "Unable to combine adaptive detection outputs."
                                     << std::endl;
                 return false;
@@ -604,9 +604,9 @@ bool RppInferEngine::executeContext()
 }
 
 /**
- * @brief Public inference entry point used by the YOLOv5 pipeline.
+ * @brief Public asynchronous inference entry point used by the YOLOv5 pipeline.
  */
-bool RppInferEngine::execute()
+bool RppInferEngine::enqueue(rtStream_t stream)
 {
-    return executeContext();
+    return enqueueContext(stream);
 }

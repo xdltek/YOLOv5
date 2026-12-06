@@ -21,7 +21,7 @@ This page links to the reusable interfaces in the RPP-accelerated YOLOv5 applica
 ## Primary Interfaces
 
 - `YoloV5Pipeline`: composes one input H2D, RPP preprocessing, OpenRT inference, RPP postprocessing, and one compact result D2H.
-- `RppInferEngine`: loads ONNX, creates or restores the OpenRT engine, manages device bindings, and executes inference.
+- `RppInferEngine`: loads ONNX, creates or restores the OpenRT engine, manages device bindings, and enqueues inference on the pipeline stream.
 - `RppYoloPreprocessor`: performs letterbox resize, format conversion, and normalization on RPP.
 - `RppExactYoloPostprocessor`: performs output normalization, DFL decoding when required, confidence reduction, NMS, and result compaction on RPP.
 
@@ -52,7 +52,7 @@ Use the module guides for detailed input/output contracts and integration bounda
 ## 主要接口
 
 - `YoloV5Pipeline`：组装一次输入 H2D、RPP 前处理、OpenRT 推理、RPP 后处理和一次紧凑结果 D2H。
-- `RppInferEngine`：负责 ONNX 加载、OpenRT engine 创建或恢复、device binding 管理和推理执行。
+- `RppInferEngine`：负责 ONNX 加载、OpenRT engine 创建或恢复、device binding 管理，并在 pipeline stream 上提交推理。
 - `RppYoloPreprocessor`：在 RPP 上执行 letterbox resize、格式转换和归一化。
 - `RppExactYoloPostprocessor`：在 RPP 上执行输出归一化、必要时的 DFL 解码、置信度规约、NMS 和结果压缩。
 

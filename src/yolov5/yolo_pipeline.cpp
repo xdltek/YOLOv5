@@ -7,6 +7,7 @@
 
 #include <Infer.h>
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 
@@ -21,7 +22,18 @@ double milliseconds(Clock::time_point begin, Clock::time_point end)
 }
 
 YoloV5Pipeline::YoloV5Pipeline() = default;
-YoloV5Pipeline::~YoloV5Pipeline() = default;
+YoloV5Pipeline::~YoloV5Pipeline()
+{
+    if (pipeline_stream_ != nullptr) rtStreamSynchronize(pipeline_stream_);
+    // Runtime contexts may retain stream-associated launch bookkeeping. Destroy
+    // them while the shared pipeline stream is still valid.
+    exact_postprocessor_.reset();
+    preprocessor_.reset();
+    infer_engine_.reset();
+    if (inference_start_event_ != nullptr) rtEventDestroy(inference_start_event_);
+    if (inference_end_event_ != nullptr) rtEventDestroy(inference_end_event_);
+    if (pipeline_stream_ != nullptr) rtStreamDestroy(pipeline_stream_);
+}
 
 bool YoloV5Pipeline::init(const YoloV5PipelineOptions& options,
                           const std::vector<std::string>& class_names)
@@ -31,6 +43,12 @@ bool YoloV5Pipeline::init(const YoloV5PipelineOptions& options,
     config_ = options.config;
     class_count_ = static_cast<int>(class_names.size());
     if (class_count_ <= 0) return false;
+    if (rtStreamCreate(&pipeline_stream_) != rtSuccess ||
+        rtEventCreateWithFlags(&inference_start_event_, rtEventEnableTiming) != rtSuccess ||
+        rtEventCreateWithFlags(&inference_end_event_, rtEventEnableTiming) != rtSuccess) {
+        std::cerr << "Unable to create the RPP pipeline stream or timing events.\n";
+        return false;
+    }
 
     infer_engine_ = std::make_unique<RppInferEngine>(options.model_path);
     if (!infer_engine_->init() ||
@@ -55,6 +73,10 @@ bool YoloV5Pipeline::init(const YoloV5PipelineOptions& options,
                   << config_.output_dimensions << '\n';
         return false;
     }
+    dfl_timing_ = has_dfl_logits
+        ? YoloV5DflTiming::kRppPostprocess
+        : (has_objectness ? YoloV5DflTiming::kNotApplicable
+                          : YoloV5DflTiming::kIncludedInModel);
 
     RppYoloPostprocessConfig post{};
     post.output_rows = config_.output_rows;
@@ -129,6 +151,7 @@ bool YoloV5Pipeline::runInput(const void* data, size_t bytes,
         return false;
     }
     YoloV5StageTimes result;
+    result.dfl_timing = dfl_timing_;
     const Clock::time_point total_begin = Clock::now();
     PreprocessInput input{};
     input.data = data;
@@ -140,39 +163,52 @@ bool YoloV5Pipeline::runInput(const void* data, size_t bytes,
     LetterboxInfo letterbox;
     RppPreprocessProfile preprocess;
     if (!preprocessor_->run(input, infer_engine_->getInputDeviceBuffer(),
-                            letterbox, nullptr, &preprocess)) {
+                            letterbox, pipeline_stream_, &preprocess)) {
             std::cerr << "RPP preprocessing failed.\n";
             return false;
     }
-    // Preprocess and optimized NMS share the same physical SRAM pool. The model
-    // binding is already in DDR, so release temporary preprocessing SRAM now.
-    preprocessor_->releaseSramBuffers();
+    // Large profiles allocate postprocess SRAM only during run(), so release
+    // preprocessing workspace before inference. For 640 profiles the postprocess
+    // SRAM is already resident and coexists with preprocessing; retaining both
+    // avoids a free/allocate cycle on every frame.
+    if (exact_postprocessor_->usesTemporarySram()) {
+        preprocessor_->releaseSramBuffers();
+    }
     result.preprocess_ms = preprocess.total_ms;
     result.input_h2d_ms = preprocess.host_to_device_ms;
     result.input_h2d_bytes = preprocess.host_to_device_bytes;
 
-    const Clock::time_point inference_begin = Clock::now();
+    if (rtEventRecord(inference_start_event_, pipeline_stream_) != rtSuccess) return false;
     for (int index = 0; index < options_.inference_count; ++index) {
-        if (!infer_engine_->execute()) {
+        if (!infer_engine_->enqueue(pipeline_stream_)) {
             std::cerr << "OpenRT model execution failed.\n";
             return false;
         }
     }
-    result.inference_ms = milliseconds(inference_begin, Clock::now());
+    if (rtEventRecord(inference_end_event_, pipeline_stream_) != rtSuccess) return false;
 
     RppPostprocessProfile postprocess;
     const std::vector<const void*> split_dfl_outputs =
         infer_engine_->getPlanarDflOutputDeviceBuffers();
     const bool postprocess_ok = exact_postprocessor_->run(
-        infer_engine_->getOutputDeviceBuffer(), letterbox, detections, nullptr,
+        infer_engine_->getOutputDeviceBuffer(), letterbox, detections, pipeline_stream_,
         &postprocess, split_dfl_outputs);
     if (!postprocess_ok) {
         std::cerr << "YOLO postprocessing failed.\n";
         return false;
     }
+    float inference_ms = 0.0F;
+    if (rtEventElapsedTime(&inference_ms, inference_start_event_,
+                           inference_end_event_) != rtSuccess) {
+        return false;
+    }
+    result.inference_ms = inference_ms;
     // Stage timing names the complete accelerator-side postprocess only.
     // D2H and host record unpacking are reported as separate boundaries.
     result.postprocess_ms = postprocess.nms_device_ms;
+    result.postprocess_decode_ms = postprocess.dfl_decode_device_ms;
+    result.postprocess_nms_ms = postprocess.sdk_nms_device_ms;
+    result.postprocess_compact_ms = postprocess.compact_device_ms;
     result.output_d2h_ms = postprocess.device_to_host_device_ms;
     result.output_d2h_bytes = postprocess.device_to_host_bytes;
     result.logical_output_bytes = postprocess.logical_output_bytes;
@@ -180,6 +216,10 @@ bool YoloV5Pipeline::runInput(const void* data, size_t bytes,
     result.accelerator_compute_ms = result.preprocess_ms + result.inference_ms +
                                     result.postprocess_ms;
     result.end_to_end_ms = milliseconds(total_begin, Clock::now());
+    const double measured_device_ms = result.input_h2d_ms +
+        result.accelerator_compute_ms + result.output_d2h_ms;
+    result.host_overhead_ms = std::max(
+        0.0, result.end_to_end_ms - measured_device_ms - result.host_parse_ms);
     if (times != nullptr) *times = result;
     return true;
 }

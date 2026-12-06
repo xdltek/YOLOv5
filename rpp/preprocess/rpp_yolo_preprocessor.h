@@ -155,6 +155,10 @@ private:
     int last_partition_mode_ = -1;
 
     rtStream_t run_stream_ = nullptr;
+    rtEvent_t h2d_start_event_ = nullptr;
+    rtEvent_t h2d_end_event_ = nullptr;
+    rtEvent_t preprocess_start_event_ = nullptr;
+    rtEvent_t preprocess_end_event_ = nullptr;
 };
 
 /**

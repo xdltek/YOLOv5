@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 namespace demo_reporter
@@ -78,10 +79,22 @@ inline void print_summary(const YoloV5StageTimes& times,
     double model_fps = times.inference_ms > 0.0 ? 1000.0 / times.inference_ms : 0.0;
     double accelerator_compute_fps = times.accelerator_compute_ms > 0.0
         ? 1000.0 / times.accelerator_compute_ms : 0.0;
+    double device_io_ms = times.input_h2d_ms + times.output_d2h_ms;
     double total_ms = times.end_to_end_ms * static_cast<double>(loop_count);
     double input_kib = static_cast<double>(times.input_h2d_bytes) / 1024.0;
     double output_kib = static_cast<double>(times.output_d2h_bytes) / 1024.0;
     double logical_output_kib = static_cast<double>(times.logical_output_bytes) / 1024.0;
+    std::ostringstream dfl_detail;
+    if (times.dfl_timing == YoloV5DflTiming::kRppPostprocess) {
+        dfl_detail << std::fixed << std::setprecision(3)
+                   << times.postprocess_decode_ms << " ms";
+    }
+    else if (times.dfl_timing == YoloV5DflTiming::kIncludedInModel) {
+        dfl_detail << "included in OpenRT model";
+    }
+    else {
+        dfl_detail << "not applicable (classic head)";
+    }
 
     std::cout << std::fixed << std::setprecision(3) << color(kBlue)
               << "\n+------------------------------------------------------------------+\n"
@@ -94,6 +107,10 @@ inline void print_summary(const YoloV5StageTimes& times,
               << model_fps << " FPS" << color(kReset) << "\n"
               << color(kBold) << "  Accelerator compute FPS : " << color(kGreen)
               << accelerator_compute_fps << " FPS" << color(kReset) << "\n"
+              << color(kBold) << "  Device I/O latency       : " << color(kGreen)
+              << device_io_ms << " ms (H2D + D2H)" << color(kReset) << "\n"
+              << color(kBold) << "  RPP postprocess latency  : " << color(kGreen)
+              << times.postprocess_ms << " ms" << color(kReset) << "\n"
               << color(kBold) << "\n  MEASUREMENT DETAILS\n" << color(kReset)
               << "  End-to-end latency       : " << color(kGreen) << times.end_to_end_ms
               << " ms / frame" << color(kReset) << "\n"
@@ -106,8 +123,12 @@ inline void print_summary(const YoloV5StageTimes& times,
               << "  Preprocess               : " << times.preprocess_ms << " ms\n"
               << "  OpenRT model             : " << times.inference_ms << " ms\n"
               << "  RPP postprocess          : " << times.postprocess_ms << " ms\n"
+              << "    DFL decode             : " << dfl_detail.str() << "\n"
+              << "    SDK NMS                : " << times.postprocess_nms_ms << " ms\n"
+              << "    Result gather/restore  : " << times.postprocess_compact_ms << " ms\n"
               << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB)\n"
               << "  Host result unpacking    : " << times.host_parse_ms << " ms\n"
+              << "  Host/runtime overhead    : " << times.host_overhead_ms << " ms\n"
               << "  Logical result payload   : " << logical_output_kib << " KiB\n"
               << color(kBold) << "\n  RESULT\n" << color(kReset)
               << "  Visualization            : " << output_path << "\n"
