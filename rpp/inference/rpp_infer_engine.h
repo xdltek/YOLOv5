@@ -23,9 +23,10 @@ public:
     /**
      * @brief Store the ONNX path used during runtime engine initialization.
      * @param onnx_path Path to a supported ONNX model file.
+     * @param bf16_input Request a linear BF16 binding for a static FP32 model.
      */
-    explicit RppInferEngine(const std::string& onnx_path)
-        : onnx_model_path_(onnx_path) {}
+    explicit RppInferEngine(const std::string& onnx_path, bool bf16_input = true)
+        : onnx_model_path_(onnx_path), bf16_input_(bf16_input) {}
     ~RppInferEngine();
 
     /**
@@ -93,6 +94,7 @@ private:
     int input_height_ = 0;
     size_t output_tensor_size_ = 0;
     std::string onnx_model_path_;
+    bool bf16_input_;
 
     std::string input_name_;
     std::string output_name_;

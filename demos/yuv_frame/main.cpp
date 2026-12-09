@@ -94,6 +94,15 @@ int main(int argc, char** argv)
             .default_value(1)
             .help("measured full-pipeline loop count after one warmup pass.")
             .scan<'i', int>();
+    auto& input_precision = program.add_mutually_exclusive_group();
+    input_precision.add_argument("--bf16-input")
+            .help("use a linear BF16 input binding (default).")
+            .default_value(false)
+            .implicit_value(true);
+    input_precision.add_argument("--fp32-input")
+            .help("use the original FP32 input binding.")
+            .default_value(false)
+            .implicit_value(true);
     program.add_argument("-v", "--verbose")
             .help("show verbose runtime log.")
             .default_value(false)
@@ -168,6 +177,7 @@ int main(int argc, char** argv)
     YoloV5PipelineOptions pipeline_options;
     pipeline_options.model_path = model_path;
     pipeline_options.inference_count = 1;
+    pipeline_options.use_bf16_input = !program.get<bool>("--fp32-input");
 
     YoloV5Pipeline pipeline;
     const std::vector<std::string>& class_list = coco80_class_labels();

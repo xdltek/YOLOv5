@@ -94,12 +94,14 @@ std::string modelFingerprint(const std::string& model_path)
     return value.str();
 }
 
-std::filesystem::path engineCachePath(const std::string& model_path, const std::string& fingerprint)
+std::filesystem::path engineCachePath(const std::string& model_path, const std::string& fingerprint,
+                                      bool bf16_input)
 {
     std::filesystem::path model(model_path);
     std::ostringstream filename;
     filename << model.filename().string() << ".openrt" << OPENRT_VERSION
-             << ".sdk1612.phase2.planar-dfl-v6." << fingerprint << ".engine";
+             << ".sdk1612.phase2.planar-dfl-v6."
+             << (bf16_input ? "input-bf16-v1." : "") << fingerprint << ".engine";
     return model.parent_path() / ".engine_cache" / filename.str();
 }
 
@@ -183,7 +185,8 @@ bool RppInferEngine::init()
         std::cerr << "Unable to fingerprint ONNX model: " << onnx_model_path_ << std::endl;
         return false;
     }
-    const std::filesystem::path cache_path = engineCachePath(onnx_model_path_, fingerprint);
+    const std::filesystem::path cache_path =
+        engineCachePath(onnx_model_path_, fingerprint, bf16_input_);
 
     if (loadCachedEngine(cache_path, runtime_ptr_, engine_ptr_)) {
         std::cout << "[ENGINE  ] Reusing cached OpenRT engine: " << cache_path << std::endl;
@@ -224,6 +227,30 @@ bool RppInferEngine::init()
     catch (const std::exception& error) {
         std::cerr << "OpenRT could not import the ONNX model: " << error.what() << std::endl;
         return false;
+    }
+
+    if (bf16_input_) {
+        auto* input = network->getNbInputs() == 1 ? network->getInput(0) : nullptr;
+        if (input == nullptr) {
+            std::cerr << "BF16 input requires exactly one ONNX input.\n";
+            return false;
+        }
+        const auto dims = input->getDimensions();
+        if (input->getType() != infer1::DataType::kFLOAT || dims.nbDims != 3 ||
+            dims.d[0] != 3 || dims.d[1] <= 0 || dims.d[2] <= 0) {
+            std::cerr << "BF16 input requires a static three-channel FP32 ONNX input. "
+                         "Select --fp32-input to use the original binding.\n";
+            return false;
+        }
+        for (int index = 0; index < network->getNbLayers(); ++index) {
+            const auto type = network->getLayer(index)->getType();
+            if (type == infer1::LayerType::kQUANTIZE || type == infer1::LayerType::kDEQUANTIZE) {
+                std::cerr << "Select --fp32-input for quantized ONNX models.\n";
+                return false;
+            }
+        }
+        input->setType(infer1::DataType::kBF);
+        input->setAllowedFormats(1U << static_cast<unsigned>(infer1::TensorFormat::kLINEAR));
     }
 
     // Normalize supported detection heads before engine construction. Classic
@@ -393,7 +420,17 @@ bool RppInferEngine::init()
             infer1::Dims input_dimensions = engine_ptr_->getBindingDimensions(i);
             input_data_type_ = engine_ptr_->getBindingDataType(i);
 
-            if (!parseInputSpatialDims(input_dimensions, input_width_, input_height_)) {
+            if (bf16_input_) {
+                if (!input_name_.empty() && input_dimensions.nbDims == 3 &&
+                    input_dimensions.d[0] == 3 && input_dimensions.d[1] > 0 &&
+                    input_dimensions.d[2] > 0) {
+                    input_height_ = input_dimensions.d[1];
+                    input_width_ = input_dimensions.d[2];
+                } else {
+                    std::cerr << "OpenRT returned invalid BF16 CHW input dimensions.\n";
+                    return false;
+                }
+            } else if (!parseInputSpatialDims(input_dimensions, input_width_, input_height_)) {
                 std::cerr << "Invalid model input dimensions." << std::endl;
                 return false;
             }
@@ -505,6 +542,17 @@ bool RppInferEngine::init()
         output_dimensions_.d[1] = row_width;
         output_tensor_size_ = total_rows * static_cast<std::size_t>(row_width);
         output_name_.clear();
+    }
+
+    if (bf16_input_) {
+        const int binding = engine_ptr_->getBindingIndex(input_name_.c_str());
+        if (binding < 0 || input_data_type_ != infer1::DataType::kBF ||
+            engine_ptr_->getBindingFormat(binding) != infer1::TensorFormat::kLINEAR) {
+            std::cerr << "OpenRT did not provide the requested linear BF16 input. "
+                         "Select --fp32-input to use the original binding.\n";
+            return false;
+        }
+        std::cout << "[ENGINE  ] Model input binding: BF16 NCHW\n";
     }
 
     // Allocate host and device buffers for every engine binding.

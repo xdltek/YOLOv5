@@ -21,6 +21,8 @@ Options:
   -o, --output PATH     Rendered output path.
   -b, --build-dir DIR   Build directory. Default: build
   -l, --loop COUNT      Measured loop count. Default: 20
+      --bf16-input      Use a BF16 model input binding (default).
+      --fp32-input      Use the original FP32 model input binding.
       --yuv-width N     I420 width for the YUV workload. Default: 1280
       --yuv-height N    I420 height for the YUV workload. Default: 720
   -h, --help            Show this help message.
@@ -37,6 +39,7 @@ build_dir="build"
 loop_count="20"
 yuv_width="1280"
 yuv_height="720"
+input_precision_flag=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -63,6 +66,14 @@ while [[ $# -gt 0 ]]; do
         -l|--loop)
             loop_count="$2"
             shift 2
+            ;;
+        --bf16-input|--fp32-input)
+            if [[ -n "${input_precision_flag}" && "${input_precision_flag}" != "$1" ]]; then
+                echo "--bf16-input and --fp32-input are mutually exclusive." >&2
+                exit 1
+            fi
+            input_precision_flag="$1"
+            shift
             ;;
         --yuv-width)
             yuv_width="$2"
@@ -123,6 +134,7 @@ log_path="${log_dir}/benchmark_${workload}_${timestamp}.log"
 # Benchmark is a thin wrapper around run.sh so path handling and rpp_server
 # protection stay in one place.
 cmd=("${SCRIPT_DIR}/run.sh" --demo "${workload}" --loop "${loop_count}" --build-dir "${build_dir}")
+if [[ -n "${input_precision_flag}" ]]; then cmd+=("${input_precision_flag}"); fi
 [[ -n "${model}" ]] && cmd+=(--model "${model}")
 [[ -n "${input}" ]] && cmd+=(--input "${input}")
 [[ -n "${output}" ]] && cmd+=(--output "${output}")

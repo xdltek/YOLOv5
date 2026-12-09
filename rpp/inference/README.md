@@ -30,7 +30,7 @@ This module wraps OpenRT on RPP inference for the validated classic YOLOv5 n/s/m
 ## Input And Output
 
 - Input: supported static, simplified YOLOv5 ONNX model path.
-- Input binding: FP32 model input tensor.
+- Input binding: Linear BF16 NCHW by default for static three-channel FP32 ONNX models. FP32 is available through `--fp32-input`. The two input bindings use separate engine cache entries.
 - Output bindings: BF16 detection data. Classic high-resolution profiles may use a device-side scale concatenation; YOLOv5u profiles expose six per-scale DFL/class bindings that RPP postprocessing consumes directly without a host copy or full-output merge.
 
 ## Reuse Notes
@@ -73,7 +73,7 @@ The cache is stored under `<model-directory>/.engine_cache/`. Its key includes O
 ## 输入输出
 
 - 输入：受支持的静态维度、已简化 YOLOv5 ONNX 模型路径。
-- 输入 binding：FP32 模型输入 tensor。
+- 输入绑定：三通道静态 FP32 ONNX 模型默认使用线性 BF16 NCHW。通过 `--fp32-input` 可选择 FP32，两种输入绑定分别缓存引擎。
 - 输出 binding：BF16 检测数据。高分辨率经典模型可在 device 侧拼接各尺度输出；YOLOv5u 模型暴露六个分尺度 DFL/类别 binding，由 RPP 后处理直接消费，不回传 host，也不合并完整输出。
 
 ## 复用说明

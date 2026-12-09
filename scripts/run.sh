@@ -25,6 +25,8 @@ Options:
   -o, --output PATH     Rendered output path.
   -b, --build-dir DIR   Build directory. Default: build
   -l, --loop COUNT      Measured loop count. Default: 1
+      --bf16-input      Use a BF16 model input binding (default).
+      --fp32-input      Use the original FP32 model input binding.
       --yuv-width N     I420 width for the YUV workload. Default: 1280
       --yuv-height N    I420 height for the YUV workload. Default: 720
   -h, --help            Show this help message.
@@ -105,6 +107,8 @@ run_workload() {
             ;;
     esac
 
+    if [[ -n "${input_precision_flag}" ]]; then args+=("${input_precision_flag}"); fi
+
     if [[ ! -x "${bin}" ]]; then
         echo "${RED}[ERROR   ]${RESET} Application executable not found: ${bin}" >&2
         echo "${CYAN}[ACTION  ]${RESET} Build the project first with: scripts/build.sh" >&2
@@ -137,6 +141,7 @@ build_dir="build"
 loop_count="1"
 yuv_width="1280"
 yuv_height="720"
+input_precision_flag=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -163,6 +168,14 @@ while [[ $# -gt 0 ]]; do
         -l|--loop)
             loop_count="$2"
             shift 2
+            ;;
+        --bf16-input|--fp32-input)
+            if [[ -n "${input_precision_flag}" && "${input_precision_flag}" != "$1" ]]; then
+                echo "--bf16-input and --fp32-input are mutually exclusive." >&2
+                exit 1
+            fi
+            input_precision_flag="$1"
+            shift
             ;;
         --yuv-width)
             yuv_width="$2"

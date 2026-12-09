@@ -190,6 +190,8 @@ Run the application from the package root after building. The release package do
 | `-o, --output PATH` | Rendered result image | `build/output/output_<workload>.jpg` |
 | `-b, --build-dir DIR` | Build directory used by `run.sh` | `build` |
 | `-l, --loop COUNT` | Number of measured frames after warmup | `1` |
+| `--bf16-input` | Use a linear BF16 model input binding | Default |
+| `--fp32-input` | Use the original FP32 model input binding | — |
 | `--yuv-width N` | I420 source width for the YUV workload | `1280` |
 | `--yuv-height N` | I420 source height for the YUV workload | `720` |
 | `-h, --help` | Display command help | — |
@@ -210,7 +212,9 @@ scripts/benchmark.sh --model /path/to/yolov5_model.onnx --demo rgb --loop 20
 scripts/benchmark.sh --model /path/to/yolov5_model.onnx --demo yuv --loop 20
 ```
 
-`scripts/benchmark.sh` accepts the same model, workload, input, output, build-directory, and YUV-size options as `scripts/run.sh`. Its measured-loop default is `20`; `run.sh` defaults to `1` for a quick functional run.
+`scripts/benchmark.sh` accepts the same options as `scripts/run.sh`. Its measured-loop default is `20`. `run.sh` defaults to `1` for a quick functional run.
+
+Both scripts and executables default to a linear BF16 input binding for static three-channel FP32 ONNX models. Use `--fp32-input` to select the original FP32 binding, including for quantized ONNX models. FP32 and BF16 input bindings use separate engine cache entries.
 
 Each script supports `-h` and `--help`.
 
@@ -634,6 +638,8 @@ build/trace/    可选的 rpp_perf trace 文件
 | `-o, --output PATH` | 绘制检测结果的输出图片 | `build/output/output_<workload>.jpg` |
 | `-b, --build-dir DIR` | `run.sh` 使用的构建目录 | `build` |
 | `-l, --loop COUNT` | warmup 后的测量帧数 | `1` |
+| `--bf16-input` | 使用线性 BF16 模型输入绑定 | 默认 |
+| `--fp32-input` | 使用原始 FP32 模型输入绑定 | — |
 | `--yuv-width N` | YUV 工作负载的 I420 源帧宽度 | `1280` |
 | `--yuv-height N` | YUV 工作负载的 I420 源帧高度 | `720` |
 | `-h, --help` | 显示命令帮助 | — |
@@ -654,7 +660,9 @@ scripts/benchmark.sh --model /path/to/yolov5_model.onnx --demo rgb --loop 20
 scripts/benchmark.sh --model /path/to/yolov5_model.onnx --demo yuv --loop 20
 ```
 
-`scripts/benchmark.sh` 与 `scripts/run.sh` 支持相同的模型、工作负载、输入、输出、构建目录和 YUV 尺寸参数。性能测试脚本的测量 loop 默认值为 `20`，快速功能运行脚本的默认值为 `1`。
+`scripts/benchmark.sh` 与 `scripts/run.sh` 支持相同的参数。性能测试脚本默认测量 `20` 帧，快速功能运行脚本默认测量 `1` 帧。
+
+两个脚本和两个可执行程序默认对三通道静态 FP32 ONNX 模型使用线性 BF16 输入绑定。通过 `--fp32-input` 可选择原始 FP32 输入绑定，量化 ONNX 模型请使用此参数。FP32 和 BF16 输入绑定分别缓存引擎。
 
 每个脚本都支持 `-h` 和 `--help`。
 

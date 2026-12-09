@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
 #include <iostream>
 
 namespace
@@ -100,6 +101,13 @@ void RppYoloPreprocessor::releaseSramBuffers()
  */
 bool RppYoloPreprocessor::init(int max_input_width, int max_input_height, int model_width, int model_height)
 {
+    return init(max_input_width, max_input_height, model_width, model_height, false);
+}
+
+bool RppYoloPreprocessor::init(int max_input_width, int max_input_height,
+                               int model_width, int model_height, bool bf16_output)
+{
+    bf16_output_ = bf16_output;
     // Store shape limits up front so each run can validate input cheaply.
     if (max_input_width <= 0 || max_input_height <= 0 || model_width <= 0 || model_height <= 0) {
         std::cerr << "Invalid RPP preprocessor dimensions." << std::endl;
@@ -163,9 +171,10 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
 
     // Allocate SRAM workspace once and reuse it across independent preprocessing calls.
     size_t input_bytes = rpp_preprocess_input_bytes(input.format, input.width, input.height);
+    const size_t element_bytes = bf16_output_ ? sizeof(std::uint16_t) : sizeof(float);
     const size_t model_plane_bytes = static_cast<size_t>(model_width_) *
                                      static_cast<size_t>(model_height_) *
-                                     sizeof(float);
+                                     element_bytes;
     const size_t model_input_bytes = model_plane_bytes * 3U;
     const bool partition_by_channel =
         input_bytes + model_input_bytes > kSafeSramBudgetBytes;
@@ -192,6 +201,7 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
     if (last_partition_mode_ != current_partition_mode) {
         std::cout << "[PREPROC ] SRAM plan: "
                   << (partition_by_channel ? "channel-partitioned" : "full-tensor")
+                  << ", input binding=" << (bf16_output_ ? "BF16" : "FP32")
                   << ", source=" << input_bytes
                   << " bytes, output workspace=" << output_workspace_bytes
                   << " bytes" << std::endl;
@@ -218,26 +228,26 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
 
     const auto launch_channel = [&](int output_channel) {
         if (input.format == PreprocessInputFormat::YUV_I420) {
-            launch_letterbox_resize_norm_i420_to_nchw_f32(
+            launch_letterbox_resize_norm_i420_to_nchw(
                 run_stream, input_sram_, input.width, input.height,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
-                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-                letterbox.pad_x, letterbox.pad_y, output_channel);
+                model_input_sram_, model_width_, model_height_,
+                letterbox.resized_width, letterbox.resized_height,
+                letterbox.pad_x, letterbox.pad_y, output_channel, bf16_output_);
         }
         else if (input.format == PreprocessInputFormat::RGB_CHW) {
-            launch_letterbox_resize_norm_chw_u8_to_nchw_f32(
+            launch_letterbox_resize_norm_chw_u8_to_nchw(
                 run_stream, input_sram_, input.width, input.height,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
-                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-                letterbox.pad_x, letterbox.pad_y, output_channel);
+                model_input_sram_, model_width_, model_height_,
+                letterbox.resized_width, letterbox.resized_height,
+                letterbox.pad_x, letterbox.pad_y, output_channel, bf16_output_);
         }
         else {
-            launch_letterbox_resize_norm_hwc_u8_to_nchw_f32(
+            launch_letterbox_resize_norm_hwc_u8_to_nchw(
                 run_stream, input_sram_, input.width, input.height,
                 input.format == PreprocessInputFormat::BGR_HWC,
-                static_cast<float*>(model_input_sram_), model_width_, model_height_,
-                letterbox.resized_width, letterbox.resized_height, letterbox.scale,
-                letterbox.pad_x, letterbox.pad_y, output_channel);
+                model_input_sram_, model_width_, model_height_,
+                letterbox.resized_width, letterbox.resized_height,
+                letterbox.pad_x, letterbox.pad_y, output_channel, bf16_output_);
         }
     };
 

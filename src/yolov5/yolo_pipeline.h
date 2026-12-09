@@ -30,6 +30,7 @@ struct YoloV5PipelineOptions
     std::string model_path;
     int inference_count = 1;
     YoloV5Config config;
+    bool use_bf16_input = true;
 };
 
 enum class YoloV5DflTiming

@@ -87,6 +87,13 @@ public:
     bool init(int max_input_width, int max_input_height, int model_width, int model_height);
 
     /**
+     * @brief Configure preprocessing for the model's actual input binding.
+     * @param bf16_output Use BF16 elements for a linear BF16 binding, otherwise use FP32.
+     */
+    bool init(int max_input_width, int max_input_height, int model_width, int model_height,
+              bool bf16_output);
+
+    /**
      * @brief Run RPP YOLOv5 preprocessing into the model input device buffer.
      * @param input Host or device input descriptor.
      * @param model_input_device Destination model input buffer in device memory.
@@ -152,6 +159,7 @@ private:
     size_t input_sram_capacity_ = 0;
     void* model_input_sram_ = nullptr;
     size_t model_input_sram_capacity_ = 0;
+    bool bf16_output_ = false;
     int last_partition_mode_ = -1;
 
     rtStream_t run_stream_ = nullptr;

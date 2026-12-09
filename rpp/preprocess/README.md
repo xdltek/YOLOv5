@@ -26,7 +26,7 @@ The current applications use `BGR_HWC` for RGB image input and `YUV_I420` for ra
 ## Main API
 
 - `RppYoloPreprocessor::init()`
-  Configures maximum source size and model input shape.
+  Configures maximum source size, model input shape, and optional BF16 output.
 - `RppYoloPreprocessor::run()`
   Runs one preprocessing pass into the model input device buffer.
 - `RppYoloPreprocessor::releaseSramBuffers()`
@@ -36,7 +36,7 @@ The current applications use `BGR_HWC` for RGB image input and `YUV_I420` for ra
 
 ## Reuse Notes
 
-Use this module when the model exposes a static FP32 NCHW input and expects YOLOv5-style letterbox plus `[0, 1]` normalization. The implementation is a conventional preprocessing stage: it uses local SDK runtime calls and source kernels, but does not use graph capture or graph execution.
+Use this module for static linear FP32 or BF16 NCHW input with YOLOv5 letterbox and `[0, 1]` normalization. The output type must match the engine binding. BF16 output uses the same sampling and color arithmetic and packs two zero values per aligned padding store. The stage uses local SDK runtime calls and source kernels.
 
 ---
 
@@ -68,7 +68,7 @@ Use this module when the model exposes a static FP32 NCHW input and expects YOLO
 ## 主要 API
 
 - `RppYoloPreprocessor::init()`
-  配置最大源图尺寸和模型输入尺寸。
+  配置最大源图尺寸、模型输入尺寸及可选的 BF16 输出。
 - `RppYoloPreprocessor::run()`
   执行一次前处理，并写入模型输入 device buffer。
 - `RppYoloPreprocessor::releaseSramBuffers()`
@@ -78,4 +78,4 @@ Use this module when the model exposes a static FP32 NCHW input and expects YOLO
 
 ## 复用说明
 
-当模型使用静态 FP32 NCHW 外部输入，并要求 YOLOv5 风格 letterbox 与 `[0, 1]` 归一化时，可复用本模块。该实现是常规独立前处理阶段，仅使用本地 SDK runtime API 与源码 kernel，不使用 Graph capture 或 Graph 执行。
+本模块适用于静态线性 FP32 或 BF16 NCHW 输入，执行 YOLOv5 letterbox 和 `[0, 1]` 归一化。输出类型应与引擎输入绑定一致。BF16 输出沿用相同的采样与颜色运算，每次对齐的补边写入可填充两个零值。前处理通过本地 SDK runtime API 和源码 kernel 执行。

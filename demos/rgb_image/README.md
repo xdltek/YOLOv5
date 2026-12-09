@@ -68,6 +68,8 @@ build/bin/yolov5_rgb_image_demo \
 -i, --input     RGB/BGR image path. Default: ../assets/test_1.png
 -o, --output    Rendered output image path. Default: ../output/output_rgb.jpg
 -l, --loop      Measured loop count after one warmup pass. Default: 1
+--bf16-input    Use a linear BF16 model input binding (default).
+--fp32-input    Use the original FP32 model input binding.
 -v, --verbose   Enable verbose runtime logging.
 ```
 
@@ -207,6 +209,8 @@ build/bin/yolov5_rgb_image_demo \
 -i, --input     RGB/BGR 图片路径。默认：../assets/test_1.png
 -o, --output    绘制检测框后的输出图片路径。默认：../output/output_rgb.jpg
 -l, --loop      warmup 之后的测量 loop 次数。默认：1
+--bf16-input    使用线性 BF16 模型输入绑定（默认）。
+--fp32-input    使用原始 FP32 模型输入绑定。
 -v, --verbose   开启更详细的运行时日志。
 ```
 

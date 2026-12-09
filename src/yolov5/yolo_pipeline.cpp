@@ -50,12 +50,13 @@ bool YoloV5Pipeline::init(const YoloV5PipelineOptions& options,
         return false;
     }
 
-    infer_engine_ = std::make_unique<RppInferEngine>(options.model_path);
+    infer_engine_ = std::make_unique<RppInferEngine>(options.model_path, options.use_bf16_input);
+    const auto expected_input_type = options.use_bf16_input ? infer1::DataType::kBF : infer1::DataType::kFLOAT;
     if (!infer_engine_->init() ||
-        infer_engine_->getInputDataType() != infer1::DataType::kFLOAT ||
+        infer_engine_->getInputDataType() != expected_input_type ||
         (infer_engine_->getOutputDataType() != infer1::DataType::kBF &&
          infer_engine_->getOutputDataType() != infer1::DataType::kFLOAT)) {
-        std::cerr << "The SDK 1.6.12 path requires FP32 model input and a normalized FP32/BF16 output.\n";
+        std::cerr << "The SDK 1.6.12 path requires FP32 or BF16 model input and a normalized FP32/BF16 output.\n";
         return false;
     }
     config_.input_width = infer_engine_->getInputWidth();
@@ -108,7 +109,8 @@ bool YoloV5Pipeline::ensurePreprocessor(int width, int height)
         preprocessor_height_ >= height) return true;
     preprocessor_ = std::make_unique<RppYoloPreprocessor>();
     if (!preprocessor_->init(width, height, config_.input_width,
-                             config_.input_height)) {
+                             config_.input_height,
+                             infer_engine_->getInputDataType() == infer1::DataType::kBF)) {
         preprocessor_.reset();
         return false;
     }
