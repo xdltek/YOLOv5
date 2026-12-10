@@ -76,6 +76,7 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
     infer1::ITensor* boxes_tensor = nullptr;
     infer1::ITensor* scores_tensor = nullptr;
     infer1::ITensor* objectness_tensor = nullptr;
+    infer1::ITensor* planar_classes = nullptr;
     infer1::ITensor* normalized_rows_tensor = nullptr;
     if (config_.has_dfl_logits) {
         const infer1::TensorFormats linear =
@@ -121,22 +122,45 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
         class_concat->setOutputType(0, infer1::DataType::kBF);
         class_concat->getOutput(0)->setType(infer1::DataType::kBF);
         class_concat->getOutput(0)->setAllowedFormats(linear);
-        infer1::IShuffleLayer* scores_transpose =
-            network->addShuffle(*class_concat->getOutput(0));
-        if (scores_transpose == nullptr) return false;
-        scores_transpose->setFirstTranspose(transpose);
-        scores_tensor = scores_transpose->getOutput(0);
-        scores_tensor->setAllowedFormats(linear);
-        infer1::ITensor* normalized_parts[] = {boxes_tensor, scores_tensor};
-        infer1::IConcatenationLayer* normalized =
-            network->addConcatenation(normalized_parts, 2);
-        if (normalized == nullptr) return false;
-        normalized->setAxis(1);
-        normalized->setPrecision(infer1::DataType::kBF);
-        normalized->setOutputType(0, infer1::DataType::kBF);
-        normalized->getOutput(0)->setType(infer1::DataType::kBF);
-        normalized->getOutput(0)->setAllowedFormats(linear);
-        normalized_rows_tensor = normalized->getOutput(0);
+        planar_classes = class_concat->getOutput(0);
+        if (config_.agnostic) {
+            // Reduce the planar class scores before converting to [N,1].
+            // NMS needs one score per anchor. The original classes are
+            // gathered only for the selected rows below.
+            infer1::IReduceLayer* best_score = network->addReduce(
+                *planar_classes, infer1::ReduceOperation::kMAX, 1U, true);
+            if (best_score == nullptr) return false;
+            best_score->setPrecision(infer1::DataType::kBF);
+            best_score->setOutputType(0, infer1::DataType::kBF);
+            best_score->getOutput(0)->setType(infer1::DataType::kBF);
+            infer1::IShuffleLayer* best_score_rows = network->addShuffle(
+                *best_score->getOutput(0));
+            if (best_score_rows == nullptr) return false;
+            infer1::Dims best_dims{};
+            best_dims.nbDims = 2;
+            best_dims.d[0] = config_.output_rows;
+            best_dims.d[1] = 1;
+            best_score_rows->setReshapeDimensions(best_dims);
+            scores_tensor = best_score_rows->getOutput(0);
+        }
+        else {
+            infer1::IShuffleLayer* scores_transpose =
+                network->addShuffle(*planar_classes);
+            if (scores_transpose == nullptr) return false;
+            scores_transpose->setFirstTranspose(transpose);
+            scores_tensor = scores_transpose->getOutput(0);
+            scores_tensor->setAllowedFormats(linear);
+            infer1::ITensor* normalized_parts[] = {boxes_tensor, scores_tensor};
+            infer1::IConcatenationLayer* normalized =
+                network->addConcatenation(normalized_parts, 2);
+            if (normalized == nullptr) return false;
+            normalized->setAxis(1);
+            normalized->setPrecision(infer1::DataType::kBF);
+            normalized->setOutputType(0, infer1::DataType::kBF);
+            normalized->getOutput(0)->setType(infer1::DataType::kBF);
+            normalized->getOutput(0)->setAllowedFormats(linear);
+            normalized_rows_tensor = normalized->getOutput(0);
+        }
     }
     else {
         infer1::Dims rows_dims{};
@@ -205,7 +229,7 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
         nms_scores = confidence->getOutput(0);
     }
     reduce_classes_for_nms_ = config_.agnostic;
-    if (reduce_classes_for_nms_) {
+    if (reduce_classes_for_nms_ && !config_.has_dfl_logits) {
         infer1::IReduceLayer* best_score = network->addReduce(
             *nms_scores, infer1::ReduceOperation::kMAX, 1U << 1U, true);
         if (best_score == nullptr) return false;
@@ -249,15 +273,13 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
     nms->setOutputType(1, infer1::DataType::kINT32);
     nms->setHasBoxConfidence(false);
     nms->setIsAgnostic(config_.agnostic && !reduce_classes_for_nms_);
-    if (normalized_rows_tensor == nullptr) return false;
+    if (normalized_rows_tensor == nullptr && planar_classes == nullptr) return false;
 
     infer1::ITensor* exported_indices = nms->getOutput(0);
     infer1::ITensor* exported_rows = nullptr;
     if (config_.has_dfl_logits) {
-        // The YOLOv5u normalized tensor is produced inside this engine, so the
-        // SDK can safely gather the bounded NMS prefix without a full DDR->SRAM
-        // copy. Keep the classic multi-binding DDR path unchanged because the
-        // current SDK Gather implementation does not preserve those rows.
+        // Gather the bounded NMS prefix inside OpenRT. The agnostic path
+        // gathers from the class planes before transposing to [K,C].
         infer1::Dims prefix_start{};
         prefix_start.nbDims = 2;
         prefix_start.d[0] = 0;
@@ -289,13 +311,43 @@ bool RppExactYoloPostprocessor::buildSdkNmsEngine()
         flat_rows_dims.nbDims = 1;
         flat_rows_dims.d[0] = config_.max_output_boxes;
         flatten_rows->setReshapeDimensions(flat_rows_dims);
-        infer1::IGatherLayer* gathered_rows = network->addGather(
-            *normalized_rows_tensor, *flatten_rows->getOutput(0), 0);
-        if (gathered_rows == nullptr) return false;
-        gathered_rows->setPrecision(infer1::DataType::kBF);
-        gathered_rows->setOutputType(0, infer1::DataType::kBF);
-        gathered_rows->getOutput(0)->setType(infer1::DataType::kBF);
-        exported_rows = gathered_rows->getOutput(0);
+        if (config_.agnostic) {
+            infer1::IGatherLayer* gathered_boxes = network->addGather(
+                *boxes_tensor, *flatten_rows->getOutput(0), 0);
+            infer1::IGatherLayer* gathered_planes = network->addGather(
+                *planar_classes, *flatten_rows->getOutput(0), 1);
+            if (gathered_boxes == nullptr || gathered_planes == nullptr) return false;
+            for (auto* gather : {gathered_boxes, gathered_planes}) {
+                gather->setPrecision(infer1::DataType::kBF);
+                gather->setOutputType(0, infer1::DataType::kBF);
+                gather->getOutput(0)->setType(infer1::DataType::kBF);
+            }
+            infer1::IShuffleLayer* gathered_scores = network->addShuffle(
+                *gathered_planes->getOutput(0));
+            if (gathered_scores == nullptr) return false;
+            infer1::Permutation transpose{};
+            transpose.order[0] = 1;
+            transpose.order[1] = 0;
+            gathered_scores->setFirstTranspose(transpose);
+            infer1::ITensor* parts[] = {
+                gathered_boxes->getOutput(0), gathered_scores->getOutput(0)};
+            infer1::IConcatenationLayer* gathered = network->addConcatenation(parts, 2);
+            if (gathered == nullptr) return false;
+            gathered->setAxis(1);
+            gathered->setPrecision(infer1::DataType::kBF);
+            gathered->setOutputType(0, infer1::DataType::kBF);
+            gathered->getOutput(0)->setType(infer1::DataType::kBF);
+            exported_rows = gathered->getOutput(0);
+        }
+        else {
+            infer1::IGatherLayer* gathered_rows = network->addGather(
+                *normalized_rows_tensor, *flatten_rows->getOutput(0), 0);
+            if (gathered_rows == nullptr) return false;
+            gathered_rows->setPrecision(infer1::DataType::kBF);
+            gathered_rows->setOutputType(0, infer1::DataType::kBF);
+            gathered_rows->getOutput(0)->setType(infer1::DataType::kBF);
+            exported_rows = gathered_rows->getOutput(0);
+        }
         exported_rows->setName("post_selected_rows");
     }
 
@@ -512,11 +564,12 @@ bool RppExactYoloPostprocessor::decodeDflOnRpp(
             stream, regression_sram, boxes_sram, config_.output_rows,
             config_.input_width, config_.input_height);
     }
-    const bool decoded = copied && rtGetLastError() == rtSuccess &&
+    const bool submitted = copied && rtGetLastError() == rtSuccess &&
         rtMemcpyAsync(dfl_boxes_device_, boxes_sram, dfl_boxes_bytes_,
-                      rtMemcpySramToDevice, stream) == rtSuccess &&
-        rtStreamSynchronize(stream) == rtSuccess;
+                      rtMemcpySramToDevice, stream) == rtSuccess;
+    const bool completed = rtStreamSynchronize(stream) == rtSuccess;
     rtFreeSram(decode_sram);
+    const bool decoded = submitted && completed;
     if (decoded) *boxes_output_device = dfl_boxes_device_;
     return decoded;
 }
@@ -563,18 +616,15 @@ bool RppExactYoloPostprocessor::runDevice(
         selected_count_device_;
 
     if (!device_context_->enqueue(1, bindings.data(), run_stream, nullptr) ||
-        rtEventRecord(nms_end_event_, run_stream) != rtSuccess ||
-        rtEventSynchronize(nms_end_event_) != rtSuccess) {
+        rtEventRecord(nms_end_event_, run_stream) != rtSuccess) {
+        rtStreamSynchronize(run_stream);
         return false;
     }
 
-    const std::size_t indices_bytes =
-        static_cast<std::size_t>(selected_indices_elements_) * sizeof(std::int32_t);
-    const std::size_t count_bytes =
-        static_cast<std::size_t>(selected_count_elements_) * sizeof(std::int32_t);
     void* sram = compact_sram_;
     const bool temporary_sram = sram == nullptr;
     if (temporary_sram && rtMallocSram(&sram, compact_sram_bytes_) != rtSuccess) {
+        rtStreamSynchronize(run_stream);
         return false;
     }
     auto* sram_base = static_cast<unsigned char*>(sram);
@@ -584,12 +634,11 @@ bool RppExactYoloPostprocessor::runDevice(
     const void* compact_rows = config_.has_dfl_logits
         ? gathered_rows_device_
         : yolo_output_device;
+    // Indices and count have the same aligned layout in DDR and SRAM.
     const bool compact_ok =
         rtMemcpyAsync(sram, compact_rows, rows_sram_bytes_,
                       rtMemcpyDeviceToSram, run_stream) == rtSuccess &&
-        rtMemcpyAsync(indices_sram, selected_indices_device_, indices_bytes,
-                      rtMemcpyDeviceToSram, run_stream) == rtSuccess &&
-        rtMemcpyAsync(count_sram, selected_count_device_, count_bytes,
+        rtMemcpyAsync(indices_sram, device_packet_, device_packet_bytes_,
                       rtMemcpyDeviceToSram, run_stream) == rtSuccess;
     if (compact_ok) {
         launch_compact_yolo_nms_results(
@@ -605,40 +654,30 @@ bool RppExactYoloPostprocessor::runDevice(
             letterbox.source_width,
             letterbox.source_height);
     }
+    // Submit the dependent work in stream order and wait for the single
+    // compact D2H transfer before reading results or releasing SRAM.
     const bool copied_compact = compact_ok &&
         rtGetLastError() == rtSuccess &&
         rtMemcpyAsync(compact_device_, compact_sram, compact_packet_bytes_,
                       rtMemcpySramToDevice, run_stream) == rtSuccess &&
         rtEventRecord(post_end_event_, run_stream) == rtSuccess &&
-        rtEventSynchronize(post_end_event_) == rtSuccess;
+        rtEventRecord(d2h_start_event_, run_stream) == rtSuccess &&
+        rtMemcpyAsync(host_packet_, compact_device_, compact_packet_bytes_,
+                      rtMemcpyDeviceToHost, run_stream) == rtSuccess &&
+        rtEventRecord(d2h_end_event_, run_stream) == rtSuccess &&
+        rtEventSynchronize(d2h_end_event_) == rtSuccess;
+    if (!copied_compact) rtStreamSynchronize(run_stream);
     if (temporary_sram) rtFreeSram(sram);
     if (!copied_compact) return false;
+
     float device_ms = 0.0F;
-    if (rtEventElapsedTime(&device_ms, post_start_event_, post_end_event_) !=
-        rtSuccess) {
-        return false;
-    }
     float decode_ms = 0.0F;
     float sdk_nms_ms = 0.0F;
     float compact_ms = 0.0F;
-    if (rtEventElapsedTime(&decode_ms, post_start_event_, decode_end_event_) !=
-            rtSuccess ||
-        rtEventElapsedTime(&sdk_nms_ms, decode_end_event_, nms_end_event_) !=
-            rtSuccess ||
-        rtEventElapsedTime(&compact_ms, nms_end_event_, post_end_event_) !=
-            rtSuccess) {
-        return false;
-    }
-
-    // The complete postprocess result packet is returned with one and only one
-    // device-to-host transfer. NMS, class selection, confidence evaluation,
-    // source-coordinate restoration, and compaction have already completed on
-    // RPP before this boundary.
-    if (rtEventRecord(d2h_start_event_, run_stream) != rtSuccess ||
-        rtMemcpyAsync(host_packet_, compact_device_, compact_packet_bytes_,
-                      rtMemcpyDeviceToHost, run_stream) != rtSuccess ||
-        rtEventRecord(d2h_end_event_, run_stream) != rtSuccess ||
-        rtEventSynchronize(d2h_end_event_) != rtSuccess) {
+    if (rtEventElapsedTime(&device_ms, post_start_event_, post_end_event_) != rtSuccess ||
+        rtEventElapsedTime(&decode_ms, post_start_event_, decode_end_event_) != rtSuccess ||
+        rtEventElapsedTime(&sdk_nms_ms, decode_end_event_, nms_end_event_) != rtSuccess ||
+        rtEventElapsedTime(&compact_ms, nms_end_event_, post_end_event_) != rtSuccess) {
         return false;
     }
     float d2h_ms = 0.0F;

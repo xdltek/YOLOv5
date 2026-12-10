@@ -67,13 +67,75 @@ __global__ void decode_planar_dfl_boxes_kernel(
     int total_anchors)
 {
     const int x = rpp_min(static_cast<int>(threadIdx.x), columns - 1);
-    const int y = blockIdx.y + threadIdx.y;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
     const int local_index = y * columns + x;
     const int output_index = output_start + local_index;
     const float left = dfl_expectation(logits, 0, scale_anchors, local_index);
     const float top = dfl_expectation(logits, 1, scale_anchors, local_index);
     const float right = dfl_expectation(logits, 2, scale_anchors, local_index);
     const float bottom = dfl_expectation(logits, 3, scale_anchors, local_index);
+    boxes[output_index] = float_to_bf16(
+        (static_cast<float>(x) + 0.5F + (right - left) * 0.5F) * scale);
+    boxes[total_anchors + output_index] = float_to_bf16(
+        (static_cast<float>(y) + 0.5F + (bottom - top) * 0.5F) * scale);
+    boxes[2 * total_anchors + output_index] = float_to_bf16((left + right) * scale);
+    boxes[3 * total_anchors + output_index] = float_to_bf16((top + bottom) * scale);
+}
+
+__device__ __attribute__((always_inline)) inline float load_dfl_logit(
+    const std::uint16_t* plane, int block_start, int columns)
+{
+    std::uint16_t word;
+    rpp_loadaln(const_cast<std::uint16_t*>(plane + block_start),
+                static_cast<std::uint16_t>(columns), 0, word);
+    return bf16_to_float(word);
+}
+
+__device__ __attribute__((always_inline)) inline float dfl_expectation_aligned(
+    const std::uint16_t* logits,
+    int direction,
+    int anchors,
+    int block_start,
+    int columns)
+{
+    float maximum = load_dfl_logit(logits + direction * 16 * anchors, block_start, columns);
+    for (int bin = 1; bin < 16; ++bin) {
+        maximum = rpp_max(
+            maximum,
+            load_dfl_logit(logits + (direction * 16 + bin) * anchors, block_start, columns));
+    }
+    float total = 0.0F;
+    float weighted = 0.0F;
+    float weight = 0.0F;
+    for (int bin = 0; bin < 16; ++bin) {
+        const float value = rpp_expf(rpp_max(
+            load_dfl_logit(logits + (direction * 16 + bin) * anchors, block_start, columns) - maximum,
+            -80.0F));
+        total += value;
+        weighted += value * weight;
+        weight += 1.0F;
+    }
+    return rpp_div(weighted, total);
+}
+
+__global__ void decode_aligned_dfl_boxes_kernel(
+    const std::uint16_t* logits,
+    std::uint16_t* boxes,
+    int output_start,
+    int columns,
+    float scale,
+    int scale_anchors,
+    int total_anchors)
+{
+    const int x = rpp_min(static_cast<int>(threadIdx.x), columns - 1);
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    const int local_index = y * columns + x;
+    const int output_index = output_start + local_index;
+    const int block_start = blockIdx.y * blockDim.y * columns;
+    const float left = dfl_expectation_aligned(logits, 0, scale_anchors, block_start, columns);
+    const float top = dfl_expectation_aligned(logits, 1, scale_anchors, block_start, columns);
+    const float right = dfl_expectation_aligned(logits, 2, scale_anchors, block_start, columns);
+    const float bottom = dfl_expectation_aligned(logits, 3, scale_anchors, block_start, columns);
     boxes[output_index] = float_to_bf16(
         (static_cast<float>(x) + 0.5F + (right - left) * 0.5F) * scale);
     boxes[total_anchors + output_index] = float_to_bf16(
@@ -191,6 +253,7 @@ void launch_decode_yolov5u_dfl(rtStream_t stream,
 {
     const auto* regression = static_cast<const std::uint16_t*>(regression_sram);
     auto* boxes = static_cast<std::uint16_t*>(boxes_sram);
+    const bool base_aligned = reinterpret_cast<std::uintptr_t>(regression) % 64U == 0;
     int output_start = 0;
     int regression_start = 0;
     for (int stride = 8; stride <= 32; stride *= 2) {
@@ -200,11 +263,29 @@ void launch_decode_yolov5u_dfl(rtStream_t stream,
         dim3 block = {0};
         dim3 grid = {0};
         block.x = ((columns + 31) / 32) * 32;
-        block.y = block.z = grid.x = grid.z = 1;
-        grid.y = rows;
-        decode_planar_dfl_boxes_kernel<<<grid, block, 0, stream>>>(
-            regression + regression_start, boxes, output_start, columns,
-            static_cast<float>(stride), scale_anchors, output_rows);
+        // Batch complete rows to amortize dispatch across anchors. Keep the
+        // warp-aligned X dimension and stay within the RPP thread-block limit.
+        constexpr int max_rows_per_block = 32;
+        constexpr int max_threads_per_block = 8191;
+        int rows_per_block = max_rows_per_block;
+        while (rows_per_block > 1 &&
+               (rows % rows_per_block != 0 || block.x * rows_per_block > max_threads_per_block)) {
+            rows_per_block /= 2;
+        }
+        block.y = rows_per_block;
+        block.z = grid.x = grid.z = 1;
+        grid.y = rows / rows_per_block;
+        // BF16 LOADALN requires a 64-byte aligned base for every plane and
+        // block. Complete warp-aligned rows also eliminate the X tail.
+        if (base_aligned && columns % 32 == 0 && regression_start % 32 == 0) {
+            decode_aligned_dfl_boxes_kernel<<<grid, block, 0, stream>>>(
+                regression + regression_start, boxes, output_start, columns,
+                static_cast<float>(stride), scale_anchors, output_rows);
+        } else {
+            decode_planar_dfl_boxes_kernel<<<grid, block, 0, stream>>>(
+                regression + regression_start, boxes, output_start, columns,
+                static_cast<float>(stride), scale_anchors, output_rows);
+        }
         output_start += scale_anchors;
         regression_start += 64 * scale_anchors;
     }
