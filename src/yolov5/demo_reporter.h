@@ -127,8 +127,8 @@ inline void print_summary(const YoloV5StageTimes& times,
               << "    SDK NMS                : " << times.postprocess_nms_ms << " ms\n"
               << "    Result gather/restore  : " << times.postprocess_compact_ms << " ms\n"
               << "  Output D2H transfer      : " << times.output_d2h_ms << " ms  (" << output_kib << " KiB)\n"
-              << "  Host result unpacking    : " << times.host_parse_ms << " ms\n"
-              << "  Host/runtime overhead    : " << times.host_overhead_ms << " ms\n"
+              << "  Runtime and gaps         : " << times.host_overhead_ms + times.host_parse_ms << " ms\n"
+              << "    Host result unpacking  : " << times.host_parse_ms << " ms\n"
               << "  Logical result payload   : " << logical_output_kib << " KiB\n"
               << color(kBold) << "\n  RESULT\n" << color(kReset)
               << "  Visualization            : " << output_path << "\n"

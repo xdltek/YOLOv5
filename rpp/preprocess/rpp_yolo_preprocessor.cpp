@@ -39,17 +39,6 @@ bool check_rt(rtError_t status, const char* what)
     return false;
 }
 
-/**
- * @brief Clear an optional preprocessing profile before filling current-run timings.
- * @param profile Optional profile object owned by the caller.
- */
-void reset_profile(RppPreprocessProfile* profile)
-{
-    if (profile != nullptr) {
-        *profile = RppPreprocessProfile{};
-    }
-}
-
 }
 
 /**
@@ -144,17 +133,24 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
                               rtStream_t stream,
                               RppPreprocessProfile* profile)
 {
-    PERF_SCOPE_CATE("rpp_yolo_preprocess_run", "preprocess");
-    reset_profile(profile);
-    // Validate both the input metadata and the model input destination before allocating workspace.
-    if (!validateInput(input) || model_input_device == nullptr) {
+    const rtStream_t run_stream = stream != nullptr ? stream : run_stream_;
+    if (profile != nullptr) *profile = {};
+    if (!enqueue(input, model_input_device, letterbox, run_stream) ||
+        !check_rt(rtEventSynchronize(preprocess_end_event_),
+                  "rtEventSynchronize preprocess end")) {
+        if (run_stream != nullptr) rtStreamSynchronize(run_stream);
         return false;
     }
+    return profile == nullptr || readProfile(input, *profile);
+}
 
-    // Use one persistent stream by default. The pipeline can still provide a composed stream.
-    rtStream_t run_stream = stream != nullptr ? stream : run_stream_;
-    if (run_stream == nullptr) {
-        std::cerr << "RPP preprocessing stream has not been initialized." << std::endl;
+bool RppYoloPreprocessor::enqueue(const PreprocessInput& input,
+                                  void* model_input_device,
+                                  LetterboxInfo& letterbox,
+                                  rtStream_t run_stream)
+{
+    PERF_SCOPE_CATE("rpp_yolo_preprocess_enqueue", "preprocess");
+    if (!validateInput(input) || model_input_device == nullptr || run_stream == nullptr) {
         return false;
     }
 
@@ -163,12 +159,6 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
     if (!copyHostInputToDevice(input, run_stream, &device_input)) {
         return false;
     }
-    if (profile != nullptr) {
-        profile->host_to_device_bytes = input.memory_type == PreprocessMemoryType::Host ?
-                                        rpp_preprocess_input_bytes(input.format, input.width, input.height) :
-                                        0U;
-    }
-
     // Allocate SRAM workspace once and reuse it across independent preprocessing calls.
     size_t input_bytes = rpp_preprocess_input_bytes(input.format, input.width, input.height);
     const size_t element_bytes = bf16_output_ ? sizeof(std::uint16_t) : sizeof(float);
@@ -207,10 +197,6 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
                   << " bytes" << std::endl;
         last_partition_mode_ = current_partition_mode;
     }
-    if (profile != nullptr) {
-        profile->model_input_clear_ms = 0.0;
-    }
-
     // Queue the complete preprocessing stage directly on one stream. This remains a plain
     // preprocess -> OpenRT inference -> postprocess pipeline and does not use graph capture.
     if (!check_rt(rtEventRecord(preprocess_start_event_, run_stream),
@@ -273,29 +259,31 @@ bool RppYoloPreprocessor::run(const PreprocessInput& input,
             return false;
         }
     }
-    if (!check_rt(rtEventRecord(preprocess_end_event_, run_stream),
-                  "rtEventRecord preprocess end") ||
-        !check_rt(rtEventSynchronize(preprocess_end_event_),
-                  "rtEventSynchronize preprocess end")) {
+    return check_rt(rtEventRecord(preprocess_end_event_, run_stream),
+                    "rtEventRecord preprocess end");
+}
+
+bool RppYoloPreprocessor::readProfile(const PreprocessInput& input,
+                                     RppPreprocessProfile& profile) const
+{
+    profile = {};
+    float preprocess_ms = 0.0F;
+    if (!check_rt(rtEventElapsedTime(&preprocess_ms, preprocess_start_event_,
+                                     preprocess_end_event_),
+                  "rtEventElapsedTime preprocess")) {
         return false;
     }
-    if (profile != nullptr) {
-        float preprocess_ms = 0.0F;
-        if (!check_rt(rtEventElapsedTime(&preprocess_ms, preprocess_start_event_,
-                                         preprocess_end_event_),
-                      "rtEventElapsedTime preprocess")) {
+    profile.resize_normalize_ms = preprocess_ms;
+    profile.total_ms = preprocess_ms;
+    if (input.memory_type == PreprocessMemoryType::Host) {
+        float h2d_ms = 0.0F;
+        if (!check_rt(rtEventElapsedTime(&h2d_ms, h2d_start_event_, h2d_end_event_),
+                      "rtEventElapsedTime preprocess H2D")) {
             return false;
         }
-        profile->resize_normalize_ms = preprocess_ms;
-        profile->total_ms = preprocess_ms;
-        if (input.memory_type == PreprocessMemoryType::Host) {
-            float h2d_ms = 0.0F;
-            if (!check_rt(rtEventElapsedTime(&h2d_ms, h2d_start_event_, h2d_end_event_),
-                          "rtEventElapsedTime preprocess H2D")) {
-                return false;
-            }
-            profile->host_to_device_ms = h2d_ms;
-        }
+        profile.host_to_device_ms = h2d_ms;
+        profile.host_to_device_bytes = rpp_preprocess_input_bytes(
+            input.format, input.width, input.height);
     }
     return true;
 }

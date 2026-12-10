@@ -15,9 +15,9 @@ This module converts supported YOLOv5 detection outputs into compact detection r
 
 High-resolution models expose per-scale output bindings so large intermediate tensors do not need to be assembled into a single SRAM allocation. Any DDR-to-SRAM or SRAM-to-DDR movement required by an RPP kernel is internal device traffic; it is not an additional H2D or D2H transfer.
 
-The DFL decoder groups complete anchor-grid rows per RPP block based on the scale dimensions. Scales with 64-byte-aligned BF16 rows use aligned SRAM loads. It uses FP32 for Softmax and the weighted sum, then writes BF16 boxes for NMS.
+The DFL decoder uses aligned SRAM loads over complete BF16 rows or contiguous anchor tiles when the plane layout permits. Other shapes use indexed loads. Softmax and the weighted sum use FP32 before the decoder writes BF16 boxes for NMS.
 
-For class-agnostic YOLOv5u detection, OpenRT reduces the planar class scores to one score per anchor. It gathers full class scores for the selected rows so result compaction can recover the original class and confidence. The application queues NMS, result restoration, and the final D2H on the same stream.
+For class-agnostic YOLOv5u detection with split DFL output, OpenRT reduces the planar class scores to one score per anchor. For split and integrated BF16 outputs, OpenRT gathers up to 300 selected rows so result compaction can recover the original class and confidence. DFL, NMS, result restoration, and the final D2H run in order on one stream. When the preprocessing workspace has enough capacity, DFL reuses it after the model input is written to DDR. The standalone path releases its temporary DFL workspace after the D2H completion event.
 
 ## Main API
 
@@ -45,9 +45,9 @@ The host receives final source-coordinate detection records and only unpacks the
 
 高分辨率模型通过按尺度输出 binding，避免将大中间 tensor 组装进单个 SRAM 分配。RPP kernel 所需的 DDR→SRAM 或 SRAM→DDR 搬运属于 device 内部流量，不是额外的 H2D 或 D2H。
 
-DFL 解码按各尺度的网格尺寸，将完整的 anchor 行合并到 RPP block 中执行。BF16 行满足 64 字节对齐时使用对齐 SRAM 读取。Softmax 和加权求和使用 FP32，随后写出供 NMS 使用的 BF16 检测框。
+DFL 解码在布局满足对齐要求时，按完整 BF16 行或连续的 anchor 分块执行 SRAM 对齐读取。其余形状使用索引读取。Softmax 和加权求和使用 FP32，随后写出供 NMS 使用的 BF16 检测框。
 
-YOLOv5u 的类别无关 NMS 路径先在平面布局上规约类别分数，每个 anchor 得到一个分数。OpenRT 为选中的行提取完整类别分数，供结果压缩恢复原始类别和置信度。NMS、结果恢复和最终 D2H 按同一条流的顺序提交。
+对于分离 DFL 输出的 YOLOv5u，类别无关 NMS 先在平面布局上将每个 anchor 的类别分数规约为一个分数。对于分离和集成的 BF16 输出，OpenRT 最多提取 300 个选中行，供结果压缩恢复原始类别和置信度。DFL、NMS、结果恢复和最终 D2H 在同一条流上按顺序执行。当前处理工作区容量足够时，DFL 在模型输入写入 DDR 后复用该工作区。独立后处理路径在 D2H 完成后释放临时 DFL 工作区。
 
 ## 主要 API
 

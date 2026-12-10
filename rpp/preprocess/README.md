@@ -28,7 +28,9 @@ The current applications use `BGR_HWC` for RGB image input and `YUV_I420` for ra
 - `RppYoloPreprocessor::init()`
   Configures maximum source size, model input shape, and optional BF16 output.
 - `RppYoloPreprocessor::run()`
-  Runs one preprocessing pass into the model input device buffer.
+  Runs one preprocessing pass and waits for the model input device buffer to be ready.
+- `RppYoloPreprocessor::enqueue()` and `readProfile()`
+  Queue preprocessing on the pipeline stream and read the events after that stream completes.
 - `RppYoloPreprocessor::releaseSramBuffers()`
   Explicitly releases persistent SRAM workspaces when an integration needs to return the memory early.
 - `make_letterbox_info()`
@@ -70,7 +72,9 @@ Use this module for static linear FP32 or BF16 NCHW input with YOLOv5 letterbox 
 - `RppYoloPreprocessor::init()`
   配置最大源图尺寸、模型输入尺寸及可选的 BF16 输出。
 - `RppYoloPreprocessor::run()`
-  执行一次前处理，并写入模型输入 device buffer。
+  执行一次前处理，等待模型输入设备缓冲区就绪。
+- `RppYoloPreprocessor::enqueue()` 和 `readProfile()`
+  将前处理提交到流水线执行流，并在该流完成后读取计时事件。
 - `RppYoloPreprocessor::releaseSramBuffers()`
   在集成方需要提前归还内存时，显式释放持久化 SRAM workspace。
 - `make_letterbox_info()`

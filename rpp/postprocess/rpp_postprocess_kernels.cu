@@ -144,6 +144,32 @@ __global__ void decode_aligned_dfl_boxes_kernel(
     boxes[3 * total_anchors + output_index] = float_to_bf16((top + bottom) * scale);
 }
 
+__global__ void decode_linear_dfl_boxes_kernel(
+    const std::uint16_t* logits,
+    std::uint16_t* boxes,
+    int output_start,
+    int columns,
+    float scale,
+    int scale_anchors,
+    int total_anchors)
+{
+    const int local_index = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = rpp_div(local_index, columns);
+    const int x = local_index - y * columns;
+    const int output_index = output_start + local_index;
+    const int block_start = blockIdx.x * blockDim.x;
+    const float left = dfl_expectation_aligned(logits, 0, scale_anchors, block_start, 0);
+    const float top = dfl_expectation_aligned(logits, 1, scale_anchors, block_start, 0);
+    const float right = dfl_expectation_aligned(logits, 2, scale_anchors, block_start, 0);
+    const float bottom = dfl_expectation_aligned(logits, 3, scale_anchors, block_start, 0);
+    boxes[output_index] = float_to_bf16(
+        (static_cast<float>(x) + 0.5F + (right - left) * 0.5F) * scale);
+    boxes[total_anchors + output_index] = float_to_bf16(
+        (static_cast<float>(y) + 0.5F + (bottom - top) * 0.5F) * scale);
+    boxes[2 * total_anchors + output_index] = float_to_bf16((left + right) * scale);
+    boxes[3 * total_anchors + output_index] = float_to_bf16((top + bottom) * scale);
+}
+
 __global__ void compact_yolo_nms_results_kernel(
     const std::uint16_t* rows,
     const std::int32_t* indices,
@@ -275,10 +301,18 @@ void launch_decode_yolov5u_dfl(rtStream_t stream,
         block.y = rows_per_block;
         block.z = grid.x = grid.z = 1;
         grid.y = rows / rows_per_block;
-        // BF16 LOADALN requires a 64-byte aligned base for every plane and
-        // block. Complete warp-aligned rows also eliminate the X tail.
-        if (base_aligned && columns % 32 == 0 && regression_start % 32 == 0) {
+        const bool planes_aligned = base_aligned &&
+            regression_start % 32 == 0 && scale_anchors % 32 == 0;
+        // Use X/Y indexing for aligned rows. For an aligned plane with
+        // unaligned rows, use whole warps in tiles that divide the plane.
+        if (planes_aligned && columns % 32 == 0) {
             decode_aligned_dfl_boxes_kernel<<<grid, block, 0, stream>>>(
+                regression + regression_start, boxes, output_start, columns,
+                static_cast<float>(stride), scale_anchors, output_rows);
+        } else if (base_aligned && scale_anchors % 64 == 0 && regression_start % 32 == 0) {
+            int linear_threads = 4096;
+            while (scale_anchors % linear_threads != 0) linear_threads -= 32;
+            decode_linear_dfl_boxes_kernel<<<scale_anchors / linear_threads, linear_threads, 0, stream>>>(
                 regression + regression_start, boxes, output_start, columns,
                 static_cast<float>(stride), scale_anchors, output_rows);
         } else {

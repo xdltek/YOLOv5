@@ -27,21 +27,33 @@ public:
              RppPostprocessProfile* profile = nullptr,
              const std::vector<const void*>& split_dfl_outputs = {});
 
+    // Queue DFL using the supplied SRAM after earlier work on the same stream.
+    // A null workspace keeps the standalone allocation path.
+    bool runWithDflWorkspace(const void* yolo_output_device,
+                             const LetterboxInfo& letterbox,
+                             std::vector<Detection>& detections,
+                             rtStream_t stream, RppPostprocessProfile* profile,
+                             const std::vector<const void*>& split_dfl_outputs,
+                             void* dfl_workspace);
+    std::size_t dflWorkspaceBytes() const { return dfl_decode_sram_bytes_; }
+
     /** @brief Return true when postprocessing allocates SRAM only during run(). */
     bool usesTemporarySram() const { return !owns_persistent_sram_; }
 
 private:
+    bool gatherSelectedRows() const;
     bool buildSdkNmsEngine();
     bool allocateDeviceResources();
     bool decodeDflOnRpp(const std::vector<const void*>& split_dfl_outputs,
                         rtStream_t stream,
-                        const void** boxes_output_device);
+                        void* decode_workspace);
     bool runDevice(const void* yolo_output_device,
                    const LetterboxInfo& letterbox,
                    std::vector<Detection>& detections,
                    rtStream_t stream,
                    RppPostprocessProfile* profile,
-                   const std::vector<const void*>& split_dfl_outputs);
+                   const std::vector<const void*>& split_dfl_outputs,
+                   void* dfl_workspace);
     void releaseResources();
 
     RppYoloPostprocessConfig config_{};

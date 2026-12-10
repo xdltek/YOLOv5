@@ -107,6 +107,18 @@ public:
              rtStream_t stream = nullptr,
              RppPreprocessProfile* profile = nullptr);
 
+    // Queue work on a caller-owned stream. Complete the stream before reading
+    // the events, reusing input staging, or releasing this preprocessor.
+    bool enqueue(const PreprocessInput& input, void* model_input_device,
+                 LetterboxInfo& letterbox, rtStream_t stream);
+    bool readProfile(const PreprocessInput& input, RppPreprocessProfile& profile) const;
+
+    // The model-input workspace can be reused after the queued SRAM-to-DDR write.
+    void* modelInputWorkspace(std::size_t bytes) const
+    {
+        return bytes <= model_input_sram_capacity_ ? model_input_sram_ : nullptr;
+    }
+
     /**
      * @brief Release SRAM buffers owned by preprocessing.
      */

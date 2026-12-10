@@ -163,42 +163,52 @@ bool YoloV5Pipeline::runInput(const void* data, size_t bytes,
     input.memory_type = PreprocessMemoryType::Host;
     input.bytes = bytes;
     LetterboxInfo letterbox;
-    RppPreprocessProfile preprocess;
-    if (!preprocessor_->run(input, infer_engine_->getInputDeviceBuffer(),
-                            letterbox, pipeline_stream_, &preprocess)) {
+    const auto drain = [&]() {
+        rtStreamSynchronize(pipeline_stream_);
+        return false;
+    };
+    const bool release_preprocess_sram = exact_postprocessor_->usesTemporarySram();
+    if (release_preprocess_sram) {
+        // Large classic outputs need this workspace released before postprocessing.
+        if (!preprocessor_->run(input, infer_engine_->getInputDeviceBuffer(),
+                                letterbox, pipeline_stream_)) {
             std::cerr << "RPP preprocessing failed.\n";
             return false;
-    }
-    // Large profiles allocate postprocess SRAM only during run(), so release
-    // preprocessing workspace before inference. For 640 profiles the postprocess
-    // SRAM is already resident and coexists with preprocessing; retaining both
-    // avoids a free/allocate cycle on every frame.
-    if (exact_postprocessor_->usesTemporarySram()) {
+        }
         preprocessor_->releaseSramBuffers();
+    } else if (!preprocessor_->enqueue(input, infer_engine_->getInputDeviceBuffer(),
+                                       letterbox, pipeline_stream_)) {
+        std::cerr << "RPP preprocessing submission failed.\n";
+        return drain();
     }
-    result.preprocess_ms = preprocess.total_ms;
-    result.input_h2d_ms = preprocess.host_to_device_ms;
-    result.input_h2d_bytes = preprocess.host_to_device_bytes;
 
-    if (rtEventRecord(inference_start_event_, pipeline_stream_) != rtSuccess) return false;
+    if (rtEventRecord(inference_start_event_, pipeline_stream_) != rtSuccess) return drain();
     for (int index = 0; index < options_.inference_count; ++index) {
         if (!infer_engine_->enqueue(pipeline_stream_)) {
             std::cerr << "OpenRT model execution failed.\n";
-            return false;
+            return drain();
         }
     }
-    if (rtEventRecord(inference_end_event_, pipeline_stream_) != rtSuccess) return false;
+    if (rtEventRecord(inference_end_event_, pipeline_stream_) != rtSuccess) return drain();
 
     RppPostprocessProfile postprocess;
     const std::vector<const void*> split_dfl_outputs =
         infer_engine_->getPlanarDflOutputDeviceBuffers();
-    const bool postprocess_ok = exact_postprocessor_->run(
-        infer_engine_->getOutputDeviceBuffer(), letterbox, detections, pipeline_stream_,
-        &postprocess, split_dfl_outputs);
-    if (!postprocess_ok) {
+    const auto dfl_bytes = exact_postprocessor_->dflWorkspaceBytes();
+    void* dfl_workspace = dfl_bytes == 0 ? nullptr : preprocessor_->modelInputWorkspace(dfl_bytes);
+    if (!exact_postprocessor_->runWithDflWorkspace(
+            infer_engine_->getOutputDeviceBuffer(), letterbox, detections,
+            pipeline_stream_, &postprocess, split_dfl_outputs, dfl_workspace)) {
         std::cerr << "YOLO postprocessing failed.\n";
-        return false;
+        return drain();
     }
+
+    // The final D2H event has completed all earlier work on this stream.
+    RppPreprocessProfile preprocess;
+    if (!preprocessor_->readProfile(input, preprocess)) return false;
+    result.preprocess_ms = preprocess.total_ms;
+    result.input_h2d_ms = preprocess.host_to_device_ms;
+    result.input_h2d_bytes = preprocess.host_to_device_bytes;
     float inference_ms = 0.0F;
     if (rtEventElapsedTime(&inference_ms, inference_start_event_,
                            inference_end_event_) != rtSuccess) {
@@ -220,8 +230,7 @@ bool YoloV5Pipeline::runInput(const void* data, size_t bytes,
     result.end_to_end_ms = milliseconds(total_begin, Clock::now());
     const double measured_device_ms = result.input_h2d_ms +
         result.accelerator_compute_ms + result.output_d2h_ms;
-    result.host_overhead_ms = std::max(
-        0.0, result.end_to_end_ms - measured_device_ms - result.host_parse_ms);
+    result.host_overhead_ms = result.end_to_end_ms - measured_device_ms - result.host_parse_ms;
     if (times != nullptr) *times = result;
     return true;
 }
